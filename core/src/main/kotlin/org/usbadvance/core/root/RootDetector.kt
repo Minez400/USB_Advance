@@ -11,18 +11,12 @@ object RootDetector {
 
     suspend fun isRootAvailable(): Boolean = withContext(Dispatchers.IO) {
         try {
-            return@withContext Shell.isAppGrantedRoot() == true
-        } catch (e: Exception) {
-            return@withContext false
-        }
-    }
-
-    suspend fun requestRoot(): Boolean = withContext(Dispatchers.IO) {
-        try {
+            val cached = Shell.isAppGrantedRoot()
+            if (cached != null) return@withContext cached
             Shell.getShell()
-            return@withContext Shell.isAppGrantedRoot() == true
-        } catch (e: Exception) {
-            return@withContext false
+            Shell.isAppGrantedRoot() == true
+        } catch (_: Exception) {
+            false
         }
     }
 }

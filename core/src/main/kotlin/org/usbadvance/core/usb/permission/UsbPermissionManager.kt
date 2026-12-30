@@ -8,18 +8,24 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /**
- * Asynchronous USB permission manager based on Kotlin Coroutines and SuspendCancellableCoroutine.
+ * Asynchronous USB permission manager hardened against broadcast spoofing,
+ * multi-device request collisions, and infinite hangs when a device is unplugged mid-dialog.
  */
 class UsbPermissionManager(private val context: Context) {
 
-    private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+    private val appContext = context.applicationContext
+    private val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
 
     companion object {
         private const val ACTION_USB_PERMISSION = "org.usbadvance.USB_PERMISSION"
+        private const val PERMISSION_TIMEOUT_MS = 60_000L
     }
 
     suspend fun requestPermission(device: UsbDevice): Boolean {
@@ -27,69 +33,96 @@ class UsbPermissionManager(private val context: Context) {
             return true
         }
 
-        return suspendCancellableCoroutine { continuation ->
-            var isUnregistered = false
+        val targetDeviceId = device.deviceId
 
-            fun safeUnregister(receiver: BroadcastReceiver) {
-                synchronized(this) {
-                    if (!isUnregistered) {
-                        isUnregistered = true
+        return withTimeoutOrNull(PERMISSION_TIMEOUT_MS) {
+            suspendCancellableCoroutine { continuation ->
+                val unregistered = AtomicBoolean(false)
+
+                fun safeUnregister(receiver: BroadcastReceiver) {
+                    if (unregistered.compareAndSet(false, true)) {
                         try {
-                            context.unregisterReceiver(receiver)
-                        } catch (ignored: Exception) {}
-                    }
-                }
-            }
-
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(ctx: Context, intent: Intent) {
-                    if (intent.action == ACTION_USB_PERMISSION) {
-                        safeUnregister(this)
-
-                        val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                        if (continuation.isActive) {
-                            continuation.resume(granted)
+                            appContext.unregisterReceiver(receiver)
+                        } catch (_: Exception) {
                         }
                     }
                 }
-            }
 
-            val filter = IntentFilter(ACTION_USB_PERMISSION)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(ctx: Context, intent: Intent) {
+                        val eventDevice = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                        }
+
+                        when (intent.action) {
+                            ACTION_USB_PERMISSION -> {
+                                // Ignore broadcasts targeting a different USB device
+                                if (eventDevice != null && eventDevice.deviceId != targetDeviceId) {
+                                    return
+                                }
+                                safeUnregister(this)
+                                // Always verify authoritative permission state via UsbManager (prevents broadcast spoofing)
+                                val granted = try {
+                                    usbManager.hasPermission(device)
+                                } catch (_: Exception) {
+                                    false
+                                }
+                                if (continuation.isActive) {
+                                    continuation.resume(granted)
+                                }
+                            }
+                            UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                                if (eventDevice == null || eventDevice.deviceId == targetDeviceId) {
+                                    safeUnregister(this)
+                                    if (continuation.isActive) {
+                                        continuation.resume(false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val filter = IntentFilter().apply {
+                    addAction(ACTION_USB_PERMISSION)
+                    addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+                }
+
+                // UsbManager delivers the system PendingIntent broadcast across processes;
+                // ContextCompat handles API 29-35 cleanly without Lint UnspecifiedRegisterReceiverFlag.
+                ContextCompat.registerReceiver(
+                    appContext,
+                    receiver,
+                    filter,
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+
+                val permissionIntent = PendingIntent.getBroadcast(
+                    appContext,
+                    targetDeviceId,
+                    Intent(ACTION_USB_PERMISSION).setPackage(appContext.packageName),
+                    flags
+                )
+
                 try {
-                    context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-                } catch (e: Exception) {
-                    context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                    usbManager.requestPermission(device, permissionIntent)
+                } catch (_: Exception) {
+                    safeUnregister(receiver)
+                    if (continuation.isActive) {
+                        continuation.resume(false)
+                    }
                 }
-            } else {
-                context.registerReceiver(receiver, filter)
-            }
 
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                PendingIntent.FLAG_MUTABLE
-            } else {
-                0
-            }
-
-            val permissionIntent = PendingIntent.getBroadcast(
-                context,
-                0,
-                Intent(ACTION_USB_PERMISSION).setPackage(context.packageName),
-                flags
-            )
-
-            try {
-                usbManager.requestPermission(device, permissionIntent)
-            } catch (e: Exception) {
-                safeUnregister(receiver)
-                if (continuation.isActive) {
-                    continuation.resume(false)
+                continuation.invokeOnCancellation {
+                    safeUnregister(receiver)
                 }
             }
-
-            continuation.invokeOnCancellation {
-                safeUnregister(receiver)
-            }
-        }
+        } ?: false
     }
 }

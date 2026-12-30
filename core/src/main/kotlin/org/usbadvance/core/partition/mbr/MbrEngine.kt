@@ -5,7 +5,7 @@ import org.usbadvance.core.storage.api.IBlockDevice
 import org.usbadvance.core.storage.model.FilesystemType
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Random
+import java.security.SecureRandom
 
 /**
  * Engine for reading, validating, and writing Master Boot Record (MBR) partition tables.
@@ -17,26 +17,23 @@ class MbrEngine {
         const val PARTITION_TABLE_OFFSET = 446
         const val DISK_SIGNATURE_OFFSET = 440
         const val SIGNATURE_OFFSET = 510
+        private val secureRandom = SecureRandom()
     }
 
-    /**
-     * Reads and decodes MBR partition records located at LBA 0 of the block device.
-     */
     suspend fun readPartitions(blockDevice: IBlockDevice): List<MbrPartitionRecord> {
-        val buffer = ByteBuffer.allocateDirect(blockDevice.sectorSize)
-        buffer.order(ByteOrder.LITTLE_ENDIAN)
+        if (blockDevice.sectorSize < 512) return emptyList()
+        val buffer = ByteBuffer.allocateDirect(blockDevice.sectorSize).order(ByteOrder.LITTLE_ENDIAN)
 
         blockDevice.readSectors(0L, 1, buffer)
         buffer.flip()
+        if (buffer.limit() < 512) return emptyList()
 
-        // Validate standard 0x55AA boot record signature at offset 510
         buffer.position(SIGNATURE_OFFSET)
-        val signature = buffer.short
-        if (signature != MBR_SIGNATURE) {
-            return emptyList() // Drive does not contain a valid MBR table
+        if (buffer.short != MBR_SIGNATURE) {
+            return emptyList()
         }
 
-        // Defensive check: If sector 0 is an exFAT, NTFS, or FAT32 VBR, it is NOT an MBR table
+        // Reject superfloppy VBRs at LBA 0 (exFAT, NTFS, FAT12/16/32)
         val oemBytes = ByteArray(8)
         buffer.position(3)
         buffer.get(oemBytes)
@@ -44,13 +41,18 @@ class MbrEngine {
         if (oemString.startsWith("EXFAT") || oemString.startsWith("NTFS")) {
             return emptyList()
         }
-        if (buffer.limit() >= 90) {
-            val fat32Bytes = ByteArray(5)
-            buffer.position(82)
-            buffer.get(fat32Bytes)
-            if (String(fat32Bytes, Charsets.US_ASCII) == "FAT32") {
-                return emptyList()
-            }
+        val fat16Bytes = ByteArray(5)
+        buffer.position(54)
+        buffer.get(fat16Bytes)
+        val fat16Sig = String(fat16Bytes, Charsets.US_ASCII)
+        if (fat16Sig == "FAT16" || fat16Sig == "FAT12" || fat16Sig == "FAT  ") {
+            return emptyList()
+        }
+        val fat32Bytes = ByteArray(5)
+        buffer.position(82)
+        buffer.get(fat32Bytes)
+        if (String(fat32Bytes, Charsets.US_ASCII) == "FAT32") {
+            return emptyList()
         }
 
         val partitions = mutableListOf<MbrPartitionRecord>()
@@ -65,8 +67,7 @@ class MbrEngine {
     }
 
     /**
-     * Writes a new MBR table containing a single primary partition spanning usable disk space,
-     * aligned to LBA 2048 (1 MiB boundary) to maximize Flash NAND read/write efficiency.
+     * Writes a 1 MiB-aligned single-partition MBR and clears any stale Primary/Backup GPT headers.
      */
     suspend fun writeSinglePartition(
         blockDevice: IBlockDevice,
@@ -74,15 +75,16 @@ class MbrEngine {
         bootable: Boolean = false
     ): MbrPartitionRecord {
         val sectorSize = blockDevice.sectorSize
+        require(sectorSize >= 512) { "Unsupported sector size for MBR: $sectorSize" }
         val totalSectors = blockDevice.totalSectors
 
         val startLba = PartitionAligner.getFirstAlignedLba(sectorSize)
-        require(totalSectors > startLba + 2048) {
+        val minDataSectors = maxOf(1L, (1024L * 1024L) / sectorSize)
+        require(totalSectors > startLba + minDataSectors) {
             "Drive capacity is too small for aligned MBR partitioning. Total: $totalSectors sectors."
         }
 
         val rawSectorCount = totalSectors - startLba
-        // MBR is constrained to 32-bit sector addressing (max 0xFFFFFFFF sectors = 2 TiB with 512B sectors)
         val sectorCount = if (rawSectorCount > 0xFFFFFFFFL) 0xFFFFFFFFL else rawSectorCount
         val partitionRecord = MbrPartitionRecord(
             bootable = bootable,
@@ -91,46 +93,34 @@ class MbrEngine {
             sectorCount = sectorCount
         )
 
-        val buffer = ByteBuffer.allocateDirect(sectorSize)
-        buffer.order(ByteOrder.LITTLE_ENDIAN)
+        // JVM allocateDirect returns zero-initialized memory of exact full sectorSize (safe for 512B & 4Kn)
+        val buffer = ByteBuffer.allocateDirect(sectorSize).order(ByteOrder.LITTLE_ENDIAN)
 
-        // Clear sector 0
-        while (buffer.hasRemaining()) {
-            buffer.put(0.toByte())
-        }
-        buffer.clear()
-
-        // Generate pseudo-random 4-byte NT disk signature at offset 440
+        var diskSig = secureRandom.nextInt()
+        if (diskSig == 0) diskSig = 0x55534241
         buffer.position(DISK_SIGNATURE_OFFSET)
-        buffer.putInt(Random().nextInt())
+        buffer.putInt(diskSig)
 
-        // Write first primary partition record at offset 446
         buffer.position(PARTITION_TABLE_OFFSET)
         partitionRecord.writeTo(buffer)
 
-        // Partition slots 2, 3, and 4 remain zeroed
-
-        // Write 0x55AA boot signature at offset 510
         buffer.position(SIGNATURE_OFFSET)
         buffer.putShort(MBR_SIGNATURE)
 
-        buffer.flip()
+        // Reset position=0, limit=sectorSize (NOT flip(), which truncates 4Kn drives to 512B!)
+        buffer.clear()
         blockDevice.writeSectors(0L, 1, buffer)
-        blockDevice.sync()
 
-        return partitionRecord
-    }
-
-    /**
-     * Wipes LBA 0 to invalidate previous partition tables.
-     */
-    suspend fun wipeMbr(blockDevice: IBlockDevice) {
-        val buffer = ByteBuffer.allocateDirect(blockDevice.sectorSize)
-        while (buffer.hasRemaining()) {
-            buffer.put(0.toByte())
+        // Wipe stale Primary GPT (LBA 1) and Backup GPT (totalSectors - 1) so OSes never see old GPT
+        val zeroSector = ByteBuffer.allocateDirect(sectorSize)
+        if (totalSectors > 2L) {
+            zeroSector.clear()
+            blockDevice.writeSectors(1L, 1, zeroSector)
+            zeroSector.clear()
+            blockDevice.writeSectors(totalSectors - 1L, 1, zeroSector)
         }
-        buffer.flip()
-        blockDevice.writeSectors(0L, 1, buffer)
+
         blockDevice.sync()
+        return partitionRecord
     }
 }

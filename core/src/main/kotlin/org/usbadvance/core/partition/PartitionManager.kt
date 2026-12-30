@@ -5,28 +5,24 @@ import org.usbadvance.core.partition.mbr.MbrEngine
 import org.usbadvance.core.storage.api.GenericPartition
 import org.usbadvance.core.storage.api.IBlockDevice
 import org.usbadvance.core.storage.api.IPartition
+import org.usbadvance.core.storage.model.DiskGeometry
 import org.usbadvance.core.storage.model.FilesystemType
 import org.usbadvance.core.storage.model.PartitionTableType
+import java.nio.ByteBuffer
 
 /**
  * Unified partition manager responsible for orchestrating
- * the creation, validation, and layout of MBR and GPT partition tables.
+ * the creation, validation, and layout of MBR, GPT, and Superfloppy disks.
  */
 class PartitionManager(
     private val mbrEngine: MbrEngine = MbrEngine(),
     private val gptEngine: GptEngine = GptEngine(),
     private val scanner: PartitionScanner = PartitionScanner(mbrEngine, gptEngine)
 ) {
-    /**
-     * Inspects media and identifies existing MBR, GPT, or Superfloppy partitions.
-     */
     suspend fun scanPartitions(blockDevice: IBlockDevice): List<IPartition> {
         return scanner.scanPartitions(blockDevice)
     }
 
-    /**
-     * Applies requested partition scheme by creating a primary partition encompassing usable disk space.
-     */
     suspend fun createSinglePartition(
         blockDevice: IBlockDevice,
         tableType: PartitionTableType,
@@ -40,7 +36,7 @@ class PartitionManager(
                     index = 1,
                     startLba = record.startLba,
                     sectorCount = record.sectorCount,
-                    sizeBytes = record.sectorCount * blockDevice.sectorSize,
+                    sizeBytes = DiskGeometry.computeCapacityBytes(record.sectorCount, blockDevice.sectorSize),
                     partitionTableType = PartitionTableType.MBR,
                     mbrType = record.typeByte,
                     filesystem = fsType,
@@ -50,12 +46,12 @@ class PartitionManager(
             }
             PartitionTableType.GPT -> {
                 val entry = gptEngine.writeSinglePartitionGpt(blockDevice, fsType, volumeLabel)
-                val sectorCount = (entry.endingLba - entry.startingLba) + 1
+                val sectorCount = (entry.endingLba - entry.startingLba) + 1L
                 GenericPartition(
                     index = 1,
                     startLba = entry.startingLba,
                     sectorCount = sectorCount,
-                    sizeBytes = sectorCount * blockDevice.sectorSize,
+                    sizeBytes = DiskGeometry.computeCapacityBytes(sectorCount, blockDevice.sectorSize),
                     partitionTableType = PartitionTableType.GPT,
                     typeGuid = entry.typeGuid.toString(),
                     uuid = entry.uniqueGuid.toString(),
@@ -64,7 +60,16 @@ class PartitionManager(
                 )
             }
             PartitionTableType.RAW_SUPERFLOPPY -> {
-                // No partition table (Superfloppy mode): filesystem starts directly at LBA 0
+                // Wipe stale MBR (LBA 0), Primary GPT (LBA 1), and Backup GPT (last LBA) before formatting
+                val zeroSector = ByteBuffer.allocateDirect(blockDevice.sectorSize)
+                blockDevice.writeSectors(0L, 1, zeroSector)
+                if (blockDevice.totalSectors > 2L) {
+                    zeroSector.clear()
+                    blockDevice.writeSectors(1L, 1, zeroSector)
+                    zeroSector.clear()
+                    blockDevice.writeSectors(blockDevice.totalSectors - 1L, 1, zeroSector)
+                }
+                blockDevice.sync()
                 GenericPartition(
                     index = 0,
                     startLba = 0L,
@@ -79,8 +84,9 @@ class PartitionManager(
     }
 
     companion object {
+        private val defaultManager = PartitionManager()
         suspend fun scanPartitions(blockDevice: IBlockDevice): List<IPartition> {
-            return PartitionManager().scanPartitions(blockDevice)
+            return defaultManager.scanPartitions(blockDevice)
         }
     }
 }

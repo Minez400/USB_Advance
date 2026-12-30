@@ -1,12 +1,21 @@
 package org.usbadvance.core.retro.ps2
 
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.util.Locale
 
 /**
- * Single 64-byte game entry in the PS2 Open PS2 Loader / USBUtil `ul.cfg` database file.
- * The 15-byte `imagePrefix` field (offset 0x20..0x2E) specifies the exact prefix of the
- * 1 GiB chunk files stored on disk (e.g. `ul.SLUS_200.62` -> `ul.SLUS_200.62.00`).
+ * Single 64-byte game entry in the PS2 Open PS2 Loader (OPL) / USBUtil `ul.cfg` database file.
+ *
+ * Binary layout (64 bytes):
+ * - `0x00..0x1F` (32 B): ASCII game title, NUL-padded (max 31 chars + NUL)
+ * - `0x20..0x2E` (15 B): `"ul." + gameId` identifier, NUL-padded (max 14 chars + NUL)
+ * - `0x2F`        (1 B): Number of 1 GiB split parts (`1..255`)
+ * - `0x30`        (1 B): Media type (`0x12` = CD, `0x14` = DVD)
+ * - `0x31..0x34`  (4 B): Reserved (`0`)
+ * - `0x35`        (1 B): USBExtreme signature byte (`0x08`)
+ * - `0x36..0x3F` (10 B): Reserved padding (`0`)
+ *
+ * On FAT32 storage, OPL locates each 1 GiB part as `ul.<USBA_CRC32(title)>.<GAME_ID>.<XX>`.
  */
 data class UlGameEntry(
     val title: String,
@@ -27,7 +36,7 @@ data class UlGameEntry(
     }
 
     /**
-     * Secondary constructor allowing initialization via gameId and optional CRC32.
+     * Secondary constructor allowing initialization via gameId.
      */
     constructor(
         title: String,
@@ -43,51 +52,86 @@ data class UlGameEntry(
     )
 
     /**
-     * Clean Game ID without "ul." prefix.
+     * Clean Game ID without the `"ul."` prefix stored in `ul.cfg`.
      */
     val gameId: String
         get() = imagePrefix.removePrefix("ul.").trim()
 
     /**
-     * Base prefix name used for the split chunks on disk.
+     * Authentic OPL / USBExtreme CRC-32 of the stored title (`USBA_crc32`).
      */
-    val baseChunkName: String
-        get() = imagePrefix
+    val titleCrc32: Int
+        get() = usbaCrc32(title.take(MAX_TITLE_LENGTH))
 
     /**
-     * Generates filename for chunk part [index] (0-indexed).
-     * Example: `ul.SLUS_200.62.00`
+     * Uppercase 8-character hex representation of [titleCrc32].
+     */
+    val titleCrc32Hex: String
+        get() = String.format(Locale.US, "%08X", titleCrc32)
+
+    /**
+     * Generates the authentic OPL / USBUtil split filename for chunk part [index] (0-indexed).
+     * Example: `ul.1A2B3C4D.SLUS_200.62.00`
      */
     fun getChunkFileName(index: Int): String {
-        return "%s.%02d".format(imagePrefix, index)
+        require(index in 0..254) { "Chunk index out of range: $index" }
+        return String.format(Locale.US, "ul.%08X.%s.%02d", titleCrc32, gameId, index)
     }
 
     companion object {
         const val RECORD_SIZE = 64
-        const val MAX_IMAGE_PREFIX_LENGTH = 14 // Max 14 chars + 1 null terminator in 15 bytes
+        const val MAX_TITLE_LENGTH = 31 // Max 31 ASCII chars + 1 NUL terminator in 32 bytes
+        const val MAX_IMAGE_PREFIX_LENGTH = 14 // Max 14 ASCII chars + 1 NUL terminator in 15 bytes
         const val MAGIC_BYTE: Byte = 0x08.toByte()
 
+        private val USBA_CRC_TABLE: IntArray = IntArray(256).apply {
+            for (table in 0 until 256) {
+                var crc = table shl 24
+                for (bit in 0 until 8) {
+                    crc = if (crc < 0) {
+                        crc shl 1
+                    } else {
+                        (crc shl 1) xor 0x04C11DB7
+                    }
+                }
+                this[255 - table] = crc
+            }
+        }
+
         /**
-         * Safely builds a prefix that strictly fits within the 15-byte ul.cfg constraint.
+         * Computes the authentic Open PS2 Loader / USBAdvance `USBA_crc32` hash
+         * over ASCII [text] including its trailing NUL terminator.
+         */
+        fun usbaCrc32(text: String): Int {
+            val bytes = text.toByteArray(Charsets.US_ASCII)
+            var crc = 0
+            for (b in bytes) {
+                val idx = (b.toInt() and 0xFF) xor ((crc ushr 24) and 0xFF)
+                crc = USBA_CRC_TABLE[idx] xor (crc shl 8)
+            }
+            // Include the NUL terminator to match OPL's do-while loop.
+            val nulIdx = (crc ushr 24) and 0xFF
+            crc = USBA_CRC_TABLE[nulIdx] xor (crc shl 8)
+            return crc
+        }
+
+        /**
+         * Safely builds an `ul.cfg` image prefix (`"ul.<GAME_ID>"`) that strictly fits
+         * within the 15-byte NUL-terminated field (max 14 visible characters).
          */
         fun buildPrefix(gameId: String, crc32: String = ""): String {
-            val cleanId = gameId.replace(";", "").replace(" ", "").trim()
-            val cleanCrc = crc32.trim()
+            val cleanId = gameId.replace(";", "").replace(" ", "").trim().uppercase(Locale.US)
+            val cleanCrc = crc32.trim().uppercase(Locale.US)
 
-            // 1. If "ul.CRC.ID" fits within 14 characters, use it
-            if (cleanCrc.isNotEmpty() && cleanId.isNotEmpty()) {
-                val full = "ul.$cleanCrc.$cleanId"
-                if (full.length <= MAX_IMAGE_PREFIX_LENGTH) return full
-            }
-
-            // 2. Standard PS2 serial naming: "ul.SLUS_200.62" (3 + 11 = 14 chars)
             if (cleanId.isNotEmpty()) {
                 val serialPref = "ul.$cleanId"
-                if (serialPref.length <= MAX_IMAGE_PREFIX_LENGTH) return serialPref
-                return serialPref.take(MAX_IMAGE_PREFIX_LENGTH)
+                return if (serialPref.length <= MAX_IMAGE_PREFIX_LENGTH) {
+                    serialPref
+                } else {
+                    serialPref.take(MAX_IMAGE_PREFIX_LENGTH)
+                }
             }
 
-            // 3. Fallback to CRC
             if (cleanCrc.isNotEmpty()) {
                 return "ul.$cleanCrc".take(MAX_IMAGE_PREFIX_LENGTH)
             }
@@ -96,61 +140,85 @@ data class UlGameEntry(
         }
 
         /**
-         * Parses a 64-byte record from [buffer].
+         * Parses a 64-byte record from [buffer]. Always advances [buffer] by [RECORD_SIZE] bytes.
+         * Returns `null` if the record is blank, corrupted, or missing [MAGIC_BYTE].
          */
         fun parseFrom(buffer: ByteBuffer): UlGameEntry? {
             if (buffer.remaining() < RECORD_SIZE) return null
             val startPos = buffer.position()
 
-            // 0x00..0x1F (32 bytes): Game Title
-            val titleBytes = ByteArray(32)
-            buffer.get(titleBytes)
-            val title = String(titleBytes, Charsets.US_ASCII).substringBefore('\u0000').trim()
-            if (title.isEmpty()) {
+            try {
+                // 0x00..0x1F (32 bytes): Game Title
+                val titleBytes = ByteArray(32)
+                buffer.get(titleBytes)
+                val title = String(titleBytes, Charsets.US_ASCII).substringBefore('\u0000').trim()
+                if (title.isEmpty()) return null
+
+                // 0x20..0x2E (15 bytes): Base image identifier "ul." + GameId
+                val imageBytes = ByteArray(15)
+                buffer.get(imageBytes)
+                val imageIdent = String(imageBytes, Charsets.US_ASCII).substringBefore('\u0000').trim()
+                if (!imageIdent.startsWith("ul.") || imageIdent.length <= 3) return null
+
+                // 0x2F (1 byte): Number of chunks (1..255)
+                val chunkCount = buffer.get().toInt() and 0xFF
+                if (chunkCount <= 0) return null
+
+                // 0x30 (1 byte): Media type (0x12 = CD, 0x14 = DVD)
+                val mediaByte = buffer.get()
+                val mediaType = MediaType.fromByte(mediaByte)
+
+                // 0x31..0x34 (4 bytes): Reserved
+                buffer.position(startPos + 0x35)
+
+                // 0x35 (1 byte): USBExtreme magic signature (0x08)
+                val magic = buffer.get()
+                if (magic != MAGIC_BYTE) return null
+
+                return UlGameEntry(
+                    title = title,
+                    imagePrefix = imageIdent,
+                    chunkCount = chunkCount,
+                    mediaType = mediaType
+                )
+            } finally {
                 buffer.position(startPos + RECORD_SIZE)
-                return null
             }
-
-            // 0x20..0x2E (15 bytes): Base image identifier "ul." + GameId / CRC
-            val imageBytes = ByteArray(15)
-            buffer.get(imageBytes)
-            val imageIdent = String(imageBytes, Charsets.US_ASCII).substringBefore('\u0000').trim()
-
-            // 0x2F (1 byte): Number of chunks
-            val chunkCount = buffer.get().toInt() and 0xFF
-
-            // 0x30 (1 byte): Media type (0x12 = CD, 0x14 = DVD)
-            val mediaByte = buffer.get()
-            val mediaType = MediaType.fromByte(mediaByte)
-
-            // Skip reserved and padding to reach 64 bytes
-            buffer.position(startPos + RECORD_SIZE)
-
-            return UlGameEntry(
-                title = title,
-                imagePrefix = if (imageIdent.isNotEmpty()) imageIdent else "ul.UNKNOWN",
-                chunkCount = chunkCount,
-                mediaType = mediaType
-            )
         }
 
         /**
-         * Serializes this game entry into a 64-byte binary record.
+         * Serializes [entry] into a 64-byte binary record in [buffer].
          */
         fun writeTo(buffer: ByteBuffer, entry: UlGameEntry) {
+            require(buffer.remaining() >= RECORD_SIZE) {
+                "Buffer needs at least $RECORD_SIZE bytes remaining"
+            }
+            require(entry.title.isNotBlank()) { "UlGameEntry title cannot be blank" }
+            require(entry.chunkCount in 1..255) {
+                "UlGameEntry chunkCount must be in 1..255, got ${entry.chunkCount}"
+            }
+
             val startPos = buffer.position()
 
-            // 0x00: Title (32 bytes ASCII null-padded)
-            val titleBytes = entry.title.toByteArray(Charsets.US_ASCII)
-            val safeTitle = titleBytes.copyOf(32)
+            // 0x00..0x1F: Title (31 ASCII chars max + guaranteed NUL terminator)
+            val safeTitle = entry.title.take(MAX_TITLE_LENGTH)
+                .toByteArray(Charsets.US_ASCII)
+                .copyOf(32)
+            safeTitle[31] = 0
             buffer.put(safeTitle)
 
-            // 0x20: Image identifier (15 bytes ASCII null-padded, strictly <= 14 chars)
-            val prefix = entry.imagePrefix.take(MAX_IMAGE_PREFIX_LENGTH)
+            // 0x20..0x2E: Image identifier ("ul.<GAME_ID>", 14 ASCII chars max + guaranteed NUL terminator)
+            val normalizedPrefix = if (entry.imagePrefix.startsWith("ul.", ignoreCase = true)) {
+                entry.imagePrefix
+            } else {
+                buildPrefix(entry.imagePrefix)
+            }
+            val prefix = normalizedPrefix.take(MAX_IMAGE_PREFIX_LENGTH)
             val identBytes = prefix.toByteArray(Charsets.US_ASCII).copyOf(15)
+            identBytes[14] = 0
             buffer.put(identBytes)
 
-            // 0x2F: Chunks count (1 byte)
+            // 0x2F: Chunk count (1 byte)
             buffer.put(entry.chunkCount.toByte())
 
             // 0x30: Media type (1 byte)

@@ -1,18 +1,5 @@
-# USB Advance ProGuard & R8 Optimization Rules
-
-# Preserve native JNI methods and native bridge
--keepclasseswithmembernames class * {
-    native <methods>;
-}
--keep class org.usbadvance.core.fs.nativebridge.** { *; }
-
-# Preserve storage models and geometry
--keep class org.usbadvance.core.storage.model.** { *; }
--keep class org.usbadvance.core.storage.api.** { *; }
-
-# Preserve Libsu root execution components
--keep class com.topjohnwu.superuser.** { *; }
+# USB Advance App-level ProGuard & R8 Optimization Rules
+# Core JNI, storage models, and libsu rules are inherited automatically from :core/consumer-rules.pro.
 
 # Coroutines and reflection attributes
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
--dontwarn com.topjohnwu.superuser.**

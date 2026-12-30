@@ -10,11 +10,10 @@ import java.nio.ByteBuffer
 class CachedBlockDeviceTest {
 
     @Test
-    fun testCacheHitAndInvalidation() = runBlocking {
-        val virtualDev = VirtualBlockDevice(sectorSize = 512, totalSectors = 100)
+    fun testCacheHitInvalidationSequentialBypassAndEject() = runBlocking {
+        val virtualDev = VirtualBlockDevice(sectorSize = 512, totalSectors = 200)
         val cachedDev = CachedBlockDevice(virtualDev, maxCachedSectors = 16)
 
-        // Write some pattern to LBA 5
         val writeBuf = ByteBuffer.allocate(512)
         for (i in 0 until 512) {
             writeBuf.put((i % 100).toByte())
@@ -36,7 +35,15 @@ class CachedBlockDeviceTest {
         assertEquals(1L, cachedDev.cacheHits)
         assertArrayEquals(writeBuf.array(), readBuf2.array())
 
-        // Overwrite LBA 5 with new pattern
+        // Large sequential read (> 16 sectors) must bypass cache without evicting hot LBA 5!
+        val bigRead = ByteBuffer.allocate(32 * 512)
+        cachedDev.readSectors(50L, 32, bigRead)
+
+        val readBufHot = ByteBuffer.allocate(512)
+        cachedDev.readSectors(5L, 1, readBufHot)
+        assertEquals(2L, cachedDev.cacheHits)
+
+        // Overwrite LBA 5 with new pattern -> invalidates cached sector
         val newPattern = ByteBuffer.allocate(512)
         for (i in 0 until 512) {
             newPattern.put(0x7F.toByte())
@@ -44,11 +51,15 @@ class CachedBlockDeviceTest {
         newPattern.flip()
         cachedDev.writeSectors(5L, 1, newPattern)
 
-        // Read 3: Cache Miss because write invalidated LBA 5
         val readBuf3 = ByteBuffer.allocate(512)
         cachedDev.readSectors(5L, 1, readBuf3)
-        assertEquals(2L, cachedDev.cacheMisses)
-        assertEquals(1L, cachedDev.cacheHits)
         assertArrayEquals(newPattern.array(), readBuf3.array())
+
+        // eject() must clear cache
+        cachedDev.eject()
+        val hitsBefore = cachedDev.cacheHits
+        val readBuf4 = ByteBuffer.allocate(512)
+        cachedDev.readSectors(5L, 1, readBuf4)
+        assertEquals(hitsBefore, cachedDev.cacheHits)
     }
 }

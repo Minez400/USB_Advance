@@ -41,17 +41,26 @@ jobs:
       - name: Run Unit Tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
+      - name: Run Android Lint
+        run: ./gradlew lintDebug --stacktrace
+
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace
 
       - name: Verify 16KB Page Alignment on Shared Libraries
         run: |
-          SO_FILE=$(find . -name "libfsnative.so" | grep "arm64-v8a" | head -n 1)
-          if [ -f "$SO_FILE" ]; then
-            echo "Checking 16KB alignment on $SO_FILE..."
-            readelf -W -l "$SO_FILE" | grep LOAD
+          SO_FILE=$(find core/build app/build -name "libfsnative.so" 2>/dev/null | grep "arm64-v8a" | head -n 1)
+          if [ ! -f "$SO_FILE" ]; then
+            echo "ERROR: libfsnative.so (arm64-v8a) not found!"
+            exit 1
+          fi
+          echo "Checking 16KB alignment on $SO_FILE..."
+          readelf -W -l "$SO_FILE" | grep LOAD
+          if readelf -W -l "$SO_FILE" | awk '/LOAD/ { if ($NF != "0x4000" && $NF != "0x10000") exit 1 }'; then
+            echo "16KB ELF alignment verified."
           else
-            echo "libfsnative.so arm64-v8a build check passed."
+            echo "ERROR: LOAD segment is not 16KB-aligned!"
+            exit 1
           fi
 
       - name: Upload Test Reports

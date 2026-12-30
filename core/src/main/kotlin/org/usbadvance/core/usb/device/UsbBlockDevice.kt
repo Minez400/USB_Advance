@@ -3,6 +3,7 @@ package org.usbadvance.core.usb.device
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbInterface
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.usbadvance.core.storage.api.IBlockDevice
 import org.usbadvance.core.usb.bot.BotProtocolHandler
@@ -10,9 +11,10 @@ import org.usbadvance.core.usb.bot.CommandStatusWrapper
 import org.usbadvance.core.usb.scsi.ScsiCommands
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Concrete implementation of IBlockDevice operating on top of Android USB Host API
+ * Concrete implementation of [IBlockDevice] operating on top of Android USB Host API
  * without requiring Root privileges (userspace USB Mass Storage / SCSI over BOT).
  */
 class UsbBlockDevice(
@@ -23,57 +25,86 @@ class UsbBlockDevice(
     override val totalSectors: Long
 ) : IBlockDevice {
 
-    override suspend fun readSectors(lba: Long, count: Int, destination: ByteBuffer) = withContext(Dispatchers.IO) {
-        val maxSectorsPerCmd = maxOf(1, (64 * 1024) / sectorSize) // 64 KB max per SCSI command for OTG reliability
-        var remaining = count
-        var currentLba = lba
-        while (remaining > 0) {
-            val chunk = minOf(remaining, maxSectorsPerCmd)
-            val chunkBytes = chunk * sectorSize
-            val slice = destination.duplicate().apply {
-                limit(position() + chunkBytes)
-            }
-            val cdb = ScsiCommands.read10(currentLba, chunk)
-            val csw = botHandler.executeCommand(cdb, slice, directionIn = true)
-            if (csw.status != CommandStatusWrapper.Status.COMMAND_PASSED) {
-                throw IOException("SCSI READ 10 command failed for LBA $currentLba (CSW status: ${csw.status})")
-            }
-            destination.position(destination.position() + chunkBytes)
-            remaining -= chunk
-            currentLba += chunk
+    init {
+        require(sectorSize > 0 && (sectorSize and (sectorSize - 1)) == 0) {
+            "Invalid sectorSize for UsbBlockDevice: $sectorSize"
+        }
+        require(totalSectors > 0L) {
+            "Invalid totalSectors for UsbBlockDevice: $totalSectors"
         }
     }
 
-    override suspend fun writeSectors(lba: Long, count: Int, source: ByteBuffer) = withContext(Dispatchers.IO) {
-        val maxSectorsPerCmd = maxOf(1, (64 * 1024) / sectorSize) // 64 KB max per SCSI command for OTG reliability
+    private val closed = AtomicBoolean(false)
+
+    override suspend fun readSectors(lba: Long, count: Int, destination: ByteBuffer) =
+        transferSectors(lba, count, destination, directionIn = true)
+
+    override suspend fun writeSectors(lba: Long, count: Int, source: ByteBuffer) =
+        transferSectors(lba, count, source, directionIn = false)
+
+    private suspend fun transferSectors(
+        lba: Long,
+        count: Int,
+        buffer: ByteBuffer,
+        directionIn: Boolean
+    ) = withContext(Dispatchers.IO) {
+        if (closed.get()) throw IOException("UsbBlockDevice is closed")
+        if (count <= 0) return@withContext
+        require(lba >= 0L) { "LBA cannot be negative: $lba" }
+        require(lba <= totalSectors - count.toLong()) {
+            "Sector transfer [$lba, ${lba + count}) exceeds totalSectors ($totalSectors)"
+        }
+        val requiredBytes = count.toLong() * sectorSize.toLong()
+        require(buffer.remaining().toLong() >= requiredBytes) {
+            "Buffer remaining (${buffer.remaining()}) is smaller than required bytes ($requiredBytes)"
+        }
+
+        val maxSectorsPerCmd = maxOf(1, (64 * 1024) / sectorSize)
         var remaining = count
         var currentLba = lba
         while (remaining > 0) {
+            ensureActive()
+            if (closed.get()) throw IOException("UsbBlockDevice was closed during transfer")
+
             val chunk = minOf(remaining, maxSectorsPerCmd)
             val chunkBytes = chunk * sectorSize
-            val slice = source.duplicate().apply {
+            val slice = buffer.duplicate().apply {
                 limit(position() + chunkBytes)
             }
-            val cdb = ScsiCommands.write10(currentLba, chunk)
-            val csw = botHandler.executeCommand(cdb, slice, directionIn = false)
-            if (csw.status != CommandStatusWrapper.Status.COMMAND_PASSED) {
-                throw IOException("SCSI WRITE 10 command failed for LBA $currentLba (CSW status: ${csw.status})")
+            val cdb = if (directionIn) {
+                ScsiCommands.readForLba(currentLba, chunk)
+            } else {
+                ScsiCommands.writeForLba(currentLba, chunk)
             }
-            source.position(source.position() + chunkBytes)
+            val csw = botHandler.executeCommand(cdb, slice, directionIn = directionIn)
+            if (csw.status != CommandStatusWrapper.Status.COMMAND_PASSED) {
+                val op = if (directionIn) "READ" else "WRITE"
+                throw IOException("SCSI $op command failed for LBA $currentLba (CSW status: ${csw.status})")
+            }
+            if (csw.dataResidue != 0 || slice.remaining() != 0) {
+                val op = if (directionIn) "READ" else "WRITE"
+                throw IOException(
+                    "Incomplete SCSI $op transfer at LBA $currentLba (residue=${csw.dataResidue}, unconsumed=${slice.remaining()})"
+                )
+            }
+            buffer.position(buffer.position() + chunkBytes)
             remaining -= chunk
             currentLba += chunk
         }
     }
 
     override suspend fun eraseSectors(lba: Long, count: Int) = withContext(Dispatchers.IO) {
-        val maxChunkSectors = 128 // 64 KB per batch for 512B sectors
+        if (closed.get()) throw IOException("UsbBlockDevice is closed")
+        if (count <= 0) return@withContext
+        val maxChunkSectors = maxOf(1, (64 * 1024) / sectorSize)
+        // JVM allocateDirect guarantees zero-initialized memory
         val zeroBuffer = ByteBuffer.allocateDirect(maxChunkSectors * sectorSize)
-        while (zeroBuffer.hasRemaining()) zeroBuffer.put(0.toByte())
 
         var sectorsRemaining = count
         var currentLba = lba
 
         while (sectorsRemaining > 0) {
+            ensureActive()
             val chunk = minOf(sectorsRemaining, maxChunkSectors)
             zeroBuffer.position(0)
             zeroBuffer.limit(chunk * sectorSize)
@@ -85,42 +116,42 @@ class UsbBlockDevice(
     }
 
     override suspend fun sync(): Unit = withContext(Dispatchers.IO) {
+        if (closed.get()) return@withContext
         try {
             val cdb = ScsiCommands.synchronizeCache10()
             botHandler.executeCommand(cdb, null, directionIn = false, timeoutMs = 3000)
         } catch (_: Exception) {
-            // Non-fatal: most USB flash drives do not implement SYNCHRONIZE CACHE 10 (opcode 0x35)
-            // Matching Linux kernel drivers/scsi/sd.c, cache sync failures on flash media are suppressed.
+            // Non-fatal: many USB flash controllers do not implement SYNCHRONIZE CACHE(10)
         }
-        Unit
     }
 
     override suspend fun isWriteProtected(): Boolean = withContext(Dispatchers.IO) {
-        // USB thumb drives / flash pendrives do NOT have mechanical write-protect switches.
-        // Sending MODE SENSE 6 (opcode 0x1A) causes low-cost USB flash controllers (Chipsbank,
-        // Alcor, Silicon Motion, Appotech, Phison) to STALL the Bulk-IN endpoint, which disrupts
-        // the BOT transport right before partition creation. We safely report false.
         false
     }
 
     override suspend fun eject(): Boolean = withContext(Dispatchers.IO) {
+        if (closed.get()) return@withContext false
         return@withContext try {
             sync()
             val cdb = ScsiCommands.startStopUnit(start = false, loadEject = true)
             botHandler.executeCommand(cdb, null, directionIn = false, timeoutMs = 3000)
             close()
             true
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             close()
             false
         }
     }
 
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
         try {
             connection.releaseInterface(usbInterface)
+        } catch (_: Exception) {
+        }
+        try {
             connection.close()
-        } catch (ignored: Exception) {
+        } catch (_: Exception) {
         }
     }
 }

@@ -1,8 +1,7 @@
 package org.usbadvance.feature.formatter.ui
 
-import org.usbadvance.R
-
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -20,17 +19,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dangerous
 import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material.icons.filled.HourglassBottom
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -40,7 +34,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -49,12 +42,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,35 +51,27 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import org.usbadvance.core.storage.api.IStorageDevice
-import org.usbadvance.feature.formatter.engine.IsoBurnProgress
-import org.usbadvance.feature.formatter.engine.IsoBurnResult
-import org.usbadvance.feature.formatter.engine.IsoWriterEngine
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
+import org.usbadvance.R
+import org.usbadvance.core.storage.api.IStorageDevice
+import org.usbadvance.core.storage.model.formatByteSize
 import org.usbadvance.feature.formatter.vm.IsoBurnerViewModel
+import org.usbadvance.ui.components.DeviceSummaryCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun IsoBurnerScreen(
     device: IStorageDevice,
+    viewModel: IsoBurnerViewModel,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier,
-    viewModel: IsoBurnerViewModel = viewModel()
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    val selectedUri = uiState.selectedUri
-    val fileName = uiState.fileName
-    val fileSizeBytes = uiState.fileSizeBytes
-    val isBurning = uiState.isBurning
-    val burnProgress = uiState.burnProgress
-    val burnResult = uiState.burnResult
-    val showConfirmDialog = uiState.showConfirmDialog
+    BackHandler(enabled = uiState.isBurning) {
+        // Keep user on screen until burn completes or is explicitly cancelled
+    }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -101,19 +80,23 @@ fun IsoBurnerScreen(
     }
 
     Scaffold(
+        modifier = modifier,
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.iso_title), fontWeight = FontWeight.Bold, color = Color.White) },
                 navigationIcon = {
-                    IconButton(onClick = onBack, enabled = !isBurning) {
-                        Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.iso_back), tint = Color.White)
+                    IconButton(onClick = onBack, enabled = !uiState.isBurning) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.iso_back),
+                            tint = Color.White
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0B0F19))
             )
         },
-        containerColor = Color(0xFF0B0F19),
-        modifier = modifier
+        containerColor = Color(0xFF0B0F19)
     ) { padding ->
         Column(
             modifier = Modifier
@@ -123,38 +106,15 @@ fun IsoBurnerScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Target device summary card
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF131A29))
-                    .border(1.dp, Color(0xFF2E3D5B), RoundedCornerShape(16.dp))
-                    .padding(16.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF1E293B)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(imageVector = Icons.Default.Storage, contentDescription = null, tint = Color(0xFF00E5FF), modifier = Modifier.size(24.dp))
-                    }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column {
-                        Text(text = stringResource(R.string.iso_target_title, device.name), fontWeight = FontWeight.Bold, color = Color.White, fontSize = 15.sp)
-                        Text(
-                            text = stringResource(R.string.iso_target_capacity, device.geometry.getFormattedCapacity(), device.geometry.sectorSize),
-                            fontSize = 12.sp,
-                            color = Color(0xFF94A3B8)
-                        )
-                    }
-                }
-            }
+            DeviceSummaryCard(
+                title = stringResource(R.string.iso_target_title, device.name),
+                subtitle = stringResource(
+                    R.string.iso_target_capacity,
+                    device.geometry.getFormattedCapacity(),
+                    device.geometry.sectorSize
+                )
+            )
 
-            // ISO/IMG image file picker card
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -179,7 +139,7 @@ fun IsoBurnerScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    if (fileName != null) {
+                    uiState.fileName?.let { name ->
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -189,22 +149,50 @@ fun IsoBurnerScreen(
                                 .padding(14.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(imageVector = Icons.Default.UploadFile, contentDescription = null, tint = Color(0xFFFF9100), modifier = Modifier.size(28.dp))
+                                Icon(
+                                    imageVector = Icons.Default.UploadFile,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFF9100),
+                                    modifier = Modifier.size(28.dp)
+                                )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(text = fileName ?: "", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
-                                    val sizeMb = fileSizeBytes / (1024.0 * 1024.0)
-                                    val sizeStr = if (sizeMb >= 1024) String.format("%.2f GB", sizeMb / 1024.0) else String.format("%.1f MB", sizeMb)
-                                    Text(text = stringResource(R.string.iso_size_label, sizeStr), fontSize = 12.sp, color = Color(0xFF00E5FF))
+                                    Text(text = name, fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
+                                    Text(
+                                        text = stringResource(R.string.iso_size_label, formatByteSize(uiState.fileSizeBytes)),
+                                        fontSize = 12.sp,
+                                        color = Color(0xFF00E5FF)
+                                    )
                                 }
                             }
                         }
 
-                        // Storage capacity validation
-                        if (fileSizeBytes > device.geometry.capacityBytes) {
+                        if (uiState.unknownSizeError) {
                             Spacer(modifier = Modifier.height(10.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(imageVector = Icons.Default.Dangerous, contentDescription = null, tint = Color(0xFFFF3D57), modifier = Modifier.size(18.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Dangerous,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFF3D57),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.iso_unknown_size_error),
+                                    color = Color(0xFFFF3D57),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        } else if (uiState.fileSizeBytes > device.geometry.capacityBytes) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Dangerous,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFF3D57),
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = stringResource(R.string.iso_too_large),
@@ -219,10 +207,8 @@ fun IsoBurnerScreen(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Button(
-                        onClick = {
-                            filePickerLauncher.launch(arrayOf("*/*"))
-                        },
-                        enabled = !isBurning,
+                        onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                        enabled = !uiState.isBurning && !uiState.isLoadingFileInfo,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color(0xFF1E293B),
                             contentColor = Color(0xFF00E5FF)
@@ -232,12 +218,18 @@ fun IsoBurnerScreen(
                     ) {
                         Icon(imageVector = Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (fileName == null) stringResource(R.string.iso_pick_file) else stringResource(R.string.iso_change_file), fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (uiState.fileName == null) {
+                                stringResource(R.string.iso_pick_file)
+                            } else {
+                                stringResource(R.string.iso_change_file)
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
 
-            // Data overwrite critical warning
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -258,128 +250,21 @@ fun IsoBurnerScreen(
                 }
             }
 
-            // Raw stream burn progress
-            AnimatedVisibility(visible = isBurning || burnProgress != null) {
-                burnProgress?.let { prog ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF131A29))
-                            .border(1.dp, Color(0xFFFF9100).copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                            .padding(18.dp)
-                    ) {
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = prog.stageMessage,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = String.format("%.1f%%", prog.progressPct),
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 16.sp,
-                                    color = Color(0xFFFF9100)
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            LinearProgressIndicator(
-                                progress = { prog.progressPct / 100f },
-                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-                                color = Color(0xFFFF9100),
-                                trackColor = Color(0xFF1E293B),
-                            )
-
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                SpeedMetricCard(
-                                    icon = Icons.Default.Speed,
-                                    label = stringResource(R.string.iso_speed_metric),
-                                    value = String.format("%.1f MB/s", prog.speedMbPerSec),
-                                    color = Color(0xFF00E5FF),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                val etaStr = if (prog.remainingSeconds > 60) "${prog.remainingSeconds / 60}m ${prog.remainingSeconds % 60}s" else "${prog.remainingSeconds}s"
-                                SpeedMetricCard(
-                                    icon = Icons.Default.HourglassBottom,
-                                    label = stringResource(R.string.iso_eta_metric),
-                                    value = if (prog.remainingSeconds > 0) etaStr else "--",
-                                    color = Color(0xFFFF9100),
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
+            AnimatedVisibility(visible = uiState.isBurning || uiState.burnProgress != null) {
+                uiState.burnProgress?.let { prog ->
+                    IsoBurnProgressCard(prog = prog)
                 }
             }
 
-            // Final burn result
-            burnResult?.let { res ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (res.success) Color(0xFF10281E) else Color(0xFF2A1015))
-                        .border(1.dp, if (res.success) Color(0xFF00E676) else Color(0xFFFF3D57), RoundedCornerShape(16.dp))
-                        .padding(18.dp)
-                ) {
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (res.success) Icons.Default.CheckCircle else Icons.Default.Dangerous,
-                                contentDescription = null,
-                                tint = if (res.success) Color(0xFF00E676) else Color(0xFFFF3D57),
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = if (res.success) stringResource(R.string.iso_success_title) else stringResource(R.string.iso_failure_title),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                                color = Color.White
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        if (res.success) {
-                            val totalMb = res.totalBytesWritten / (1024.0 * 1024.0)
-                            Text(
-                                text = stringResource(
-                                    R.string.iso_burn_written_summary,
-                                    String.format("%.1f MB", totalMb),
-                                    String.format("%.0f s", res.durationSeconds),
-                                    String.format("%.1f MB/s", res.averageSpeedMbPerSec)
-                                ),
-                                fontSize = 12.sp,
-                                color = Color(0xFFE0E0E0),
-                                lineHeight = 16.sp
-                            )
-                        } else {
-                            Text(
-                                text = res.errorMessage ?: stringResource(R.string.iso_burn_default_error),
-                                fontSize = 12.sp,
-                                color = Color(0xFFFFCDD2)
-                            )
-                        }
-                    }
-                }
+            uiState.burnResult?.let { res ->
+                IsoBurnResultCard(res = res)
             }
 
-            // Main action button
-            val canStartBurn = selectedUri != null && fileSizeBytes > 0 && fileSizeBytes <= device.geometry.capacityBytes && !isBurning
+            val canStartBurn = uiState.selectedUri != null &&
+                uiState.fileSizeBytes > 0 &&
+                uiState.fileSizeBytes <= device.geometry.capacityBytes &&
+                !uiState.isBurning &&
+                !uiState.isLoadingFileInfo
 
             Button(
                 onClick = { viewModel.showConfirmation() },
@@ -393,7 +278,7 @@ fun IsoBurnerScreen(
                     .fillMaxWidth()
                     .height(52.dp)
             ) {
-                if (isBurning) {
+                if (uiState.isBurning) {
                     CircularProgressIndicator(color = Color(0xFF1A0C00), modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(stringResource(R.string.iso_burning), fontWeight = FontWeight.Bold)
@@ -404,10 +289,11 @@ fun IsoBurnerScreen(
                 }
             }
 
-            if (isBurning) {
+            if (uiState.isBurning) {
                 val cancelMsg = stringResource(R.string.iso_cancelled_by_user)
                 OutlinedButton(
-                    onClick = { viewModel.cancelBurn(context, cancelMsg) },
+                    onClick = { viewModel.cancelBurn(cancelMsg) },
+                    enabled = !uiState.isCancelling,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF3D57)),
                     modifier = Modifier.fillMaxWidth().height(48.dp)
@@ -420,17 +306,13 @@ fun IsoBurnerScreen(
         }
     }
 
-    // Safety burn confirmation dialog
-    if (showConfirmDialog) {
-        val failDefault = stringResource(R.string.iso_failure_title)
+    if (uiState.showConfirmDialog) {
         AlertDialog(
             onDismissRequest = { viewModel.hideConfirmation() },
-            title = {
-                Text(stringResource(R.string.iso_confirm_title), fontWeight = FontWeight.Bold, color = Color.White)
-            },
+            title = { Text(stringResource(R.string.iso_confirm_title), fontWeight = FontWeight.Bold, color = Color.White) },
             text = {
                 Text(
-                    stringResource(R.string.iso_confirm_message, fileName ?: "", device.name),
+                    stringResource(R.string.iso_confirm_message, uiState.fileName ?: "", device.name),
                     color = Color(0xFFCBD5E1),
                     fontSize = 13.sp,
                     lineHeight = 18.sp
@@ -453,32 +335,5 @@ fun IsoBurnerScreen(
             containerColor = Color(0xFF1E293B),
             shape = RoundedCornerShape(16.dp)
         )
-    }
-}
-
-@Composable
-private fun SpeedMetricCard(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    value: String,
-    color: Color,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(color.copy(alpha = 0.08f))
-            .border(1.dp, color.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
-            .padding(10.dp)
-    ) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(imageVector = icon, contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(text = label, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = color, letterSpacing = 0.5.sp)
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(text = value, fontSize = 15.sp, fontWeight = FontWeight.Black, color = Color.White)
-        }
     }
 }

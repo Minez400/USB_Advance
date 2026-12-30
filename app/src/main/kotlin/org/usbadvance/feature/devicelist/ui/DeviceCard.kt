@@ -1,12 +1,12 @@
 package org.usbadvance.feature.devicelist.ui
 
-import org.usbadvance.R
-
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,24 +21,27 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.usbadvance.R
 import org.usbadvance.core.storage.api.IStorageDevice
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -46,8 +49,8 @@ import org.usbadvance.core.storage.api.IStorageDevice
 fun DeviceCard(
     device: IStorageDevice,
     onClick: () -> Unit,
-    onExploreClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onExploreClick: (() -> Unit)? = null
 ) {
     val cardBorderBrush = remember {
         Brush.horizontalGradient(
@@ -70,9 +73,7 @@ fun DeviceCard(
             .fillMaxWidth()
             .border(1.dp, cardBorderBrush, RoundedCornerShape(20.dp)),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = Color(0xFF131A29)
-        ),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF131A29)),
         elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
     ) {
         Column(
@@ -84,7 +85,6 @@ fun DeviceCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // USB Icon in gradient circular container
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -118,7 +118,6 @@ fun DeviceCard(
                     )
                 }
 
-                // Active connection status LED indicator with memoized state
                 val isReady = remember(device.geometry.capacityBytes) { device.geometry.capacityBytes > 0 }
                 val lockedStr = stringResource(R.string.device_card_locked)
                 val connectingStr = stringResource(R.string.device_card_connecting)
@@ -158,12 +157,10 @@ fun DeviceCard(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Graphical disk sector visualizer bar
             DiskVisualizerBar(device = device)
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Low-level technical metadata badges
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -183,14 +180,12 @@ fun DeviceCard(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (onExploreClick != null) {
-                        androidx.compose.material3.OutlinedButton(
+                        OutlinedButton(
                             onClick = onExploreClick,
                             shape = RoundedCornerShape(8.dp),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00E5FF).copy(alpha = 0.5f)),
-                            colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
-                                contentColor = Color(0xFF00E5FF)
-                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            border = BorderStroke(1.dp, Color(0xFF00E5FF).copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF00E5FF)),
                             modifier = Modifier.height(32.dp)
                         ) {
                             Icon(
@@ -199,7 +194,11 @@ fun DeviceCard(
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Abrir", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = stringResource(R.string.device_card_open),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                     }
@@ -218,7 +217,7 @@ fun DeviceCard(
 @Composable
 private fun TechBadge(
     text: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    icon: ImageVector? = null,
     isWarning: Boolean = false
 ) {
     Row(

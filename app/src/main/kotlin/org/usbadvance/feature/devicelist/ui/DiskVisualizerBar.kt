@@ -1,7 +1,5 @@
 package org.usbadvance.feature.devicelist.ui
 
-import org.usbadvance.R
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -30,11 +27,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.usbadvance.R
 import org.usbadvance.core.storage.api.IStorageDevice
 
 /**
- * Visualizador gráfico interativo do layout de setores do disco físico.
- * Representa o LBA 0 (MBR/GPT), a margem de alinhamento Flash de 1 MiB e a partição de dados.
+ * Graphical visualizer of the physical disk sector layout showing LBA 0 (MBR/GPT),
+ * 1 MiB Flash alignment reserve, and the primary data partition.
  */
 @Composable
 fun DiskVisualizerBar(
@@ -50,7 +48,6 @@ fun DiskVisualizerBar(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // Graphical Sector Allocation Bar
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -61,23 +58,18 @@ fun DiskVisualizerBar(
         ) {
             if (isReady) {
                 Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
-                    // Segment 1: LBA 0 (Partition Table Header) - ~4%
                     Box(
                         modifier = Modifier
                             .weight(0.04f)
                             .fillMaxHeight()
                             .background(Color(0xFFFFB300))
                     )
-
-                    // Segment 2: 1 MiB Flash Alignment Reserve (LBAs 1 to 2047) - ~3%
                     Box(
                         modifier = Modifier
                             .weight(0.03f)
                             .fillMaxHeight()
                             .background(Color(0xFF334155))
                     )
-
-                    // Segment 3: Primary Data Partition - ~93%
                     Box(
                         modifier = Modifier
                             .weight(0.93f)
@@ -86,7 +78,6 @@ fun DiskVisualizerBar(
                     )
                 }
             } else {
-                // Disconnected or permission pending state
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -98,7 +89,6 @@ fun DiskVisualizerBar(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Technical alignment and payload legend
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

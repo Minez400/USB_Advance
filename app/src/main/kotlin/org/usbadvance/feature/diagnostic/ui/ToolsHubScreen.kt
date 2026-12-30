@@ -2,7 +2,6 @@ package org.usbadvance.feature.diagnostic.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +19,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Usb
@@ -31,16 +29,17 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -50,6 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.usbadvance.R
 import org.usbadvance.core.storage.api.IStorageDevice
 import org.usbadvance.feature.devicelist.vm.DeviceListViewModel
+import org.usbadvance.ui.components.FeatureActionCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,8 +62,16 @@ fun ToolsHubScreen(
     val state by deviceListViewModel.uiState.collectAsStateWithLifecycle()
     val devices = state.devices
 
-    var selectedDeviceId by remember(devices) {
-        mutableStateOf(devices.firstOrNull()?.id)
+    var selectedDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
+    val cardBrush = remember {
+        Brush.linearGradient(listOf(Color(0xFF131A29), Color(0xFF162035)))
+    }
+
+    // Preserve user selection across device list refreshes; only fall back if selected ID disconnected
+    LaunchedEffect(devices) {
+        if (devices.none { it.id == selectedDeviceId }) {
+            selectedDeviceId = devices.firstOrNull()?.id
+        }
     }
 
     val currentDevice = devices.firstOrNull { it.id == selectedDeviceId } ?: devices.firstOrNull()
@@ -79,7 +87,6 @@ fun ToolsHubScreen(
         Spacer(modifier = Modifier.height(4.dp))
 
         if (devices.isEmpty()) {
-            // Empty state when no USB drive is connected
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -125,7 +132,6 @@ fun ToolsHubScreen(
                 }
             }
         } else {
-            // Target Device Selector Card
             Text(
                 text = stringResource(R.string.tools_target_device_header),
                 fontSize = 11.sp,
@@ -170,11 +176,7 @@ fun ToolsHubScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF131A29), Color(0xFF162035))
-                            )
-                        )
+                        .background(cardBrush)
                         .border(1.dp, Color(0xFF2E3D5B), RoundedCornerShape(16.dp))
                         .padding(16.dp)
                 ) {
@@ -221,7 +223,6 @@ fun ToolsHubScreen(
             }
         }
 
-        // Diagnostic & Benchmark Tools Section
         Text(
             text = stringResource(R.string.tools_section_diagnostics),
             fontSize = 11.sp,
@@ -231,128 +232,26 @@ fun ToolsHubScreen(
             modifier = Modifier.padding(start = 4.dp, top = 4.dp)
         )
 
-        // Tool 1: Fake Flash Drive Detector
-        ToolFeatureCard(
+        FeatureActionCard(
             icon = Icons.Default.Shield,
             title = stringResource(R.string.tools_fake_title),
             subtitle = stringResource(R.string.tools_fake_desc),
             badge = stringResource(R.string.tools_fake_badge),
             accentColor = Color(0xFFD500F9),
             enabled = currentDevice != null,
-            onClick = {
-                currentDevice?.let { dev ->
-                    deviceListViewModel.selectDevice(dev) { readyDevice ->
-                        onNavigateToFakeDetector(readyDevice)
-                    }
-                }
-            }
+            onClick = { currentDevice?.let(onNavigateToFakeDetector) }
         )
 
-        // Tool 2: Speed Benchmark
-        ToolFeatureCard(
+        FeatureActionCard(
             icon = Icons.Default.Speed,
             title = stringResource(R.string.tools_bench_title),
             subtitle = stringResource(R.string.tools_bench_desc),
             badge = stringResource(R.string.tools_bench_badge),
             accentColor = Color(0xFF00E676),
             enabled = currentDevice != null,
-            onClick = {
-                currentDevice?.let { dev ->
-                    deviceListViewModel.selectDevice(dev) { readyDevice ->
-                        onNavigateToBenchmark(readyDevice)
-                    }
-                }
-            }
+            onClick = { currentDevice?.let(onNavigateToBenchmark) }
         )
 
         Spacer(modifier = Modifier.height(24.dp))
-    }
-}
-
-@Composable
-private fun ToolFeatureCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    badge: String,
-    accentColor: Color,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    val alpha = if (enabled) 1f else 0.45f
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF131A29).copy(alpha = alpha))
-            .border(1.dp, Color(0xFF2E3D5B).copy(alpha = alpha), RoundedCornerShape(18.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(18.dp)
-    ) {
-        Column {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(accentColor.copy(alpha = 0.15f))
-                        .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(14.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        fontSize = 15.sp
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(accentColor.copy(alpha = 0.15f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = badge,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = accentColor,
-                            letterSpacing = 0.5.sp
-                        )
-                    }
-                }
-
-                Icon(
-                    imageVector = Icons.Default.ChevronRight,
-                    contentDescription = null,
-                    tint = if (enabled) Color(0xFF94A3B8) else Color(0xFF475569),
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(
-                text = subtitle,
-                fontSize = 12.sp,
-                color = Color(0xFF94A3B8),
-                lineHeight = 17.sp
-            )
-        }
     }
 }

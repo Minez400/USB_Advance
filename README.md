@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/Android-10%2B%20(API%2029%2B)-3DDC84.svg?logo=android&logoColor=white" alt="Android 10+" />
   <img src="https://img.shields.io/badge/Target%20SDK-35%20(Android%2015)-brightgreen.svg" alt="Target SDK 35" />
   <img src="https://img.shields.io/badge/ELF-16KB%20Pages%20Ready-purple.svg" alt="16KB Page Size Ready" />
-  <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF.svg?logo=kotlin&logoColor=white" alt="Kotlin 2.0.21" />
+  <img src="https://img.shields.io/badge/Kotlin-2.0.20-7F52FF.svg?logo=kotlin&logoColor=white" alt="Kotlin 2.0.20" />
   <img src="https://img.shields.io/badge/C%2B%2B-20-00599C.svg?logo=c%2B%2B&logoColor=white" alt="C++20" />
   <img src="https://img.shields.io/badge/Engineered%20with-AI%20%E2%9C%A8-blueviolet.svg" alt="Engineered with AI" />
 </p>
@@ -94,14 +94,17 @@ The codebase is organized into a clean, decoupled two-module architecture:
 ```
 USB_Advance/
 ├── core/                        # Low-Level Core Library (:core)
-│   ├── src/main/cpp/            # High-performance C++20 native formatters (exFAT, NTFS, ext4, FAT32)
+│   ├── src/main/cpp/            # High-performance C++20 native formatters & exFAT VFS engine
 │   └── src/main/kotlin/
 │       └── org/usbadvance/core/
 │           ├── fs/              # JNI Bridge & Filesystem Providers
-│           ├── partition/       # MBR & GPT Engines and Flash Alignment
-│           ├── root/            # Rooted SuRandomAccessFile block device backend
-│           ├── storage/         # IBlockDevice & IStorageDevice API contracts
-│           └── usb/             # Rootless USB Host BOT protocol & SCSI commands
+│           ├── partition/       # MBR & GPT Engines, Scanner, and Flash Alignment
+│           ├── retro/           # PS2 OPL / USBUtil catalog & ISO utilities
+│           ├── root/            # Optional rooted block device backend (hardened)
+│           ├── storage/         # IBlockDevice, IStorageDevice & LRU sector cache
+│           ├── transfer/        # Cancellable VFS <-> Android SAF file transfer engine
+│           ├── usb/             # Rootless USB Host BOT protocol & SCSI commands
+│           └── vfs/             # Userspace FAT32, NTFS, exFAT VFS & Local HTTP stream server
 │
 └── app/                         # Jetpack Compose Application (:app)
     └── src/main/kotlin/
@@ -109,9 +112,11 @@ USB_Advance/
             ├── feature/
             │   ├── devicelist/  # OTG detection, device hub & visualizer
             │   ├── diagnostic/  # Anti-fraud fake detector & speed benchmark
+            │   ├── explorer/    # USB file browser, import/export & media streaming
             │   ├── formatter/   # Format wizard, ISO burner & safety dialogs
+            │   ├── retro/       # PS2 Retro Hub (OPL)
             │   └── settings/    # App settings & developer overlay
-            └── ui/              # Main navigation, Material 3 Dark Obsidian theme
+            └── ui/              # Main navigation, shared components & Material 3 theme
 ```
 
 ---

@@ -1,10 +1,7 @@
 package org.usbadvance.feature.devicelist.ui
 
-import org.usbadvance.R
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Shield
@@ -56,13 +52,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.usbadvance.R
 import org.usbadvance.core.storage.api.IStorageDevice
+import org.usbadvance.ui.components.FeatureActionCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,35 +69,41 @@ fun DeviceHubScreen(
     device: IStorageDevice,
     onNavigateToFormat: () -> Unit,
     onNavigateToIsoBurner: () -> Unit,
-    onNavigateToExplorer: () -> Unit = {},
-    onNavigateToRetroHub: () -> Unit = {},
     onNavigateToFakeDetector: () -> Unit,
     onNavigateToBenchmark: () -> Unit,
     onEjectDevice: suspend () -> Boolean,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onNavigateToExplorer: () -> Unit = {},
+    onNavigateToRetroHub: () -> Unit = {}
 ) {
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val ejectSuccessMsg = stringResource(R.string.hub_eject_success)
+    val ejectFailMsg = stringResource(R.string.hub_eject_fail)
     val heroBrush = remember { Brush.linearGradient(listOf(Color(0xFF131A29), Color(0xFF162035))) }
     var showEjectConfirm by remember { mutableStateOf(false) }
     var isEjecting by remember { mutableStateOf(false) }
 
     Scaffold(
+        modifier = modifier,
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.hub_title), fontWeight = FontWeight.Bold, color = Color.White) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.hub_back), tint = Color.White)
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.hub_back),
+                            tint = Color.White
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0B0F19))
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = Color(0xFF0B0F19),
-        modifier = modifier
+        containerColor = Color(0xFF0B0F19)
     ) { padding ->
         Column(
             modifier = Modifier
@@ -108,7 +113,6 @@ fun DeviceHubScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Hero Card: Device overview and summary
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -160,18 +164,19 @@ fun DeviceHubScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Safe drive ejection action
                     OutlinedButton(
                         onClick = { showEjectConfirm = true },
                         enabled = !isEjecting,
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = Color(0xFFFF9100)
-                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF9100)),
                         modifier = Modifier.fillMaxWidth().height(44.dp)
                     ) {
                         if (isEjecting) {
-                            CircularProgressIndicator(color = Color(0xFFFF9100), modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            CircularProgressIndicator(
+                                color = Color(0xFFFF9100),
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.hub_ejecting), fontSize = 13.sp)
                         } else {
@@ -181,7 +186,6 @@ fun DeviceHubScreen(
                 }
             }
 
-            // Category 1: Storage & Partitions
             Text(
                 text = stringResource(R.string.hub_category_storage),
                 fontSize = 11.sp,
@@ -191,26 +195,23 @@ fun DeviceHubScreen(
                 modifier = Modifier.padding(start = 4.dp, top = 2.dp)
             )
 
-            // Operation 0: File Explorer
-            OperationActionCard(
+            FeatureActionCard(
                 icon = Icons.Default.FolderOpen,
-                title = "Explorador de Arquivos",
-                subtitle = "Navegue pelas pastas, assista a vídeos e gerencie arquivos exFAT",
+                title = stringResource(R.string.hub_tool_explorer_title),
+                subtitle = stringResource(R.string.hub_tool_explorer_desc),
                 accentColor = Color(0xFF00E5FF),
                 onClick = onNavigateToExplorer
             )
 
-            // Operation 0.5: PS2 Retro Hub
-            OperationActionCard(
+            FeatureActionCard(
                 icon = Icons.Default.SportsEsports,
-                title = "PS2 Retro Hub (OPL)",
-                subtitle = "Catálogo ul.cfg, conversor USBUtil e diagnóstico de ISOs",
+                title = stringResource(R.string.hub_tool_retro_title),
+                subtitle = stringResource(R.string.hub_tool_retro_desc),
                 accentColor = Color(0xFFD500F9),
                 onClick = onNavigateToRetroHub
             )
 
-            // Operation 1: Low-level drive format
-            OperationActionCard(
+            FeatureActionCard(
                 icon = Icons.Default.Storage,
                 title = stringResource(R.string.hub_tool_format_title),
                 subtitle = stringResource(R.string.hub_tool_format_desc),
@@ -218,8 +219,7 @@ fun DeviceHubScreen(
                 onClick = onNavigateToFormat
             )
 
-            // Operation 2: Flash ISO/IMG image
-            OperationActionCard(
+            FeatureActionCard(
                 icon = Icons.Default.FlashOn,
                 title = stringResource(R.string.hub_tool_iso_title),
                 subtitle = stringResource(R.string.hub_tool_iso_desc),
@@ -227,7 +227,6 @@ fun DeviceHubScreen(
                 onClick = onNavigateToIsoBurner
             )
 
-            // Category 2: Diagnostics & Performance
             Text(
                 text = stringResource(R.string.hub_category_diagnostics),
                 fontSize = 11.sp,
@@ -237,8 +236,7 @@ fun DeviceHubScreen(
                 modifier = Modifier.padding(start = 4.dp, top = 6.dp)
             )
 
-            // Operation 3: Fake capacity detector
-            OperationActionCard(
+            FeatureActionCard(
                 icon = Icons.Default.Shield,
                 title = stringResource(R.string.hub_tool_fake_title),
                 subtitle = stringResource(R.string.hub_tool_fake_desc),
@@ -246,8 +244,7 @@ fun DeviceHubScreen(
                 onClick = onNavigateToFakeDetector
             )
 
-            // Operation 4: Speed benchmark
-            OperationActionCard(
+            FeatureActionCard(
                 icon = Icons.Default.Speed,
                 title = stringResource(R.string.hub_tool_bench_title),
                 subtitle = stringResource(R.string.hub_tool_bench_desc),
@@ -259,15 +256,10 @@ fun DeviceHubScreen(
         }
     }
 
-    // Safe ejection confirmation dialog
     if (showEjectConfirm) {
-        val successMsg = stringResource(R.string.hub_eject_success)
-        val failMsg = stringResource(R.string.hub_eject_fail)
         AlertDialog(
             onDismissRequest = { showEjectConfirm = false },
-            title = {
-                Text(stringResource(R.string.hub_eject_dialog_title), fontWeight = FontWeight.Bold, color = Color.White)
-            },
+            title = { Text(stringResource(R.string.hub_eject_dialog_title), fontWeight = FontWeight.Bold, color = Color.White) },
             text = {
                 Text(
                     stringResource(R.string.hub_eject_dialog_body),
@@ -279,12 +271,27 @@ fun DeviceHubScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        if (isEjecting) return@Button
                         showEjectConfirm = false
                         isEjecting = true
                         coroutineScope.launch {
-                            onEjectDevice()
-                            isEjecting = false
-                            onBack()
+                            val ejected = try {
+                                onEjectDevice()
+                            } catch (e: CancellationException) {
+                                isEjecting = false
+                                throw e
+                            } catch (_: Exception) {
+                                false
+                            }
+                            if (ejected) {
+                                launch { snackbarHostState.showSnackbar(ejectSuccessMsg) }
+                                delay(900)
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                onBack()
+                            } else {
+                                isEjecting = false
+                                snackbarHostState.showSnackbar(ejectFailMsg)
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF9100), contentColor = Color.Black),
@@ -301,69 +308,5 @@ fun DeviceHubScreen(
             containerColor = Color(0xFF1E293B),
             shape = RoundedCornerShape(16.dp)
         )
-    }
-}
-
-@Composable
-private fun OperationActionCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    accentColor: Color,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF131A29))
-            .border(1.dp, Color(0xFF2E3D5B), RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(16.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accentColor.copy(alpha = 0.12f))
-                    .border(1.dp, accentColor.copy(alpha = 0.3f), RoundedCornerShape(12.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(14.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    fontSize = 15.sp
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = subtitle,
-                    fontSize = 12.sp,
-                    color = Color(0xFF94A3B8),
-                    lineHeight = 16.sp
-                )
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            Icon(
-                imageVector = Icons.Default.ChevronRight,
-                contentDescription = null,
-                tint = Color(0xFF64748B),
-                modifier = Modifier.size(20.dp)
-            )
-        }
     }
 }

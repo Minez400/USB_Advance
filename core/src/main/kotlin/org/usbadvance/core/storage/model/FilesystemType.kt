@@ -14,7 +14,7 @@ enum class FilesystemType(
         id = "fat16",
         displayName = "FAT16 (Mídias antigas / Legado)",
         isRootRequired = false,
-        maxFileSizeBytes = 2L * 1024 * 1024 * 1024, // 2 GB
+        maxFileSizeBytes = 2L * 1024 * 1024 * 1024 - 1, // 2 GiB - 1 byte
         maxVolumeSizeBytes = 4L * 1024 * 1024 * 1024 // 4 GB (com clusters de 64 KB)
     ),
     FAT32(

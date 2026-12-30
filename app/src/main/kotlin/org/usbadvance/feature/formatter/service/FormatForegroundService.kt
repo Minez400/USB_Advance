@@ -1,7 +1,5 @@
 package org.usbadvance.feature.formatter.service
 
-import org.usbadvance.R
-
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,107 +11,134 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
-
+import org.usbadvance.R
 
 /**
- * Foreground Service ensuring Android does not terminate low-level I/O processes
- * during physical formatting or sector wiping operations.
- * Strictly compliant with Android 14 (API 34) Foreground Service type policies.
+ * Foreground Service keeping low-level USB OTG I/O operations alive while formatting,
+ * flashing raw ISO images, or running full-disk diagnostics.
+ *
+ * Compliant with Android 14+ typed FGS (`connectedDevice|dataSync`) and Android 15 `onTimeout()`.
  */
 class FormatForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var isForegroundActive = false
 
     companion object {
         const val CHANNEL_ID = "usb_format_channel"
         const val NOTIFICATION_ID = 1001
 
         const val ACTION_START = "org.usbadvance.action.START_FORMAT"
-        const val ACTION_STOP = "org.usbadvance.action.STOP_FORMAT"
         const val EXTRA_DEVICE_NAME = "extra_device_name"
+        const val EXTRA_OPERATION_TITLE = "extra_operation_title"
 
-        fun start(context: Context, deviceName: String) {
+        fun start(context: Context, deviceName: String, operationTitle: String? = null) {
             val intent = Intent(context, FormatForegroundService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_DEVICE_NAME, deviceName)
+                if (operationTitle != null) {
+                    putExtra(EXTRA_OPERATION_TITLE, operationTitle)
+                }
             }
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-            } catch (e: Exception) {
-                // Prevents crash from ForegroundServiceStartNotAllowedException
+                context.startForegroundService(intent)
+            } catch (_: Exception) {
+                // Prevent ForegroundServiceStartNotAllowedException crash if invoked from background
             }
         }
 
+        /**
+         * Safely stops the service from any lifecycle state (including background) using
+         * [Context.stopService], avoiding Android 12+ background start restrictions.
+         */
         fun stop(context: Context) {
-            val intent = Intent(context, FormatForegroundService::class.java).apply {
-                action = ACTION_STOP
-            }
             try {
-                context.startService(intent)
-            } catch (ignored: Exception) {}
+                context.stopService(Intent(context, FormatForegroundService::class.java))
+            } catch (_: Exception) {
+            }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-
-        val initialNotification = buildNotification(getString(R.string.service_formatting), getString(R.string.service_init))
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    initialNotification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, initialNotification)
-            }
-        } catch (e: Exception) {
-            // Guard against system restriction exceptions
-        }
-
-        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = powerManager.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "UsbAdvance::FormatWakeLock"
-        ).apply {
-            acquire(120 * 60 * 1000L) // 2-hour safety ceiling
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START -> {
-                val deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME) ?: "USB"
-                val notification = buildNotification(
-                    getString(R.string.service_formatting_device, deviceName),
-                    getString(R.string.service_in_progress)
-                )
-                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                manager.notify(NOTIFICATION_ID, notification)
-            }
-            ACTION_STOP -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                } else {
-                    @Suppress("DEPRECATION")
-                    stopForeground(true)
-                }
-                stopSelf()
-            }
+        val deviceName = intent?.getStringExtra(EXTRA_DEVICE_NAME) ?: "USB"
+        val title = intent?.getStringExtra(EXTRA_OPERATION_TITLE)
+            ?: getString(R.string.service_formatting_device, deviceName)
+        val notification = buildNotification(title, getString(R.string.service_in_progress))
+
+        if (!promoteToForeground(notification)) {
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
+
+        acquireWakeLockIfNeeded()
         return START_NOT_STICKY
     }
 
-    fun updateProgress(percentage: Int, stageDescription: String) {
-        val notification = buildNotification(getString(R.string.service_progress, percentage), stageDescription)
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, notification)
+    private fun promoteToForeground(notification: Notification): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            isForegroundActive = true
+            true
+        } catch (_: Exception) {
+            isForegroundActive = false
+            false
+        }
+    }
+
+    private fun acquireWakeLockIfNeeded() {
+        if (wakeLock?.isHeld == true) return
+        try {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "UsbAdvance::DiskOperationWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(120 * 60 * 1000L) // 2-hour safety ceiling
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        } catch (_: Exception) {
+        } finally {
+            wakeLock = null
+        }
+    }
+
+    /**
+     * Required on Android 15 (API 35) for `dataSync` foreground services to avoid
+     * RemoteServiceException when the OS time limit expires.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        releaseWakeLock()
+        if (isForegroundActive) {
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (_: Exception) {
+            }
+            isForegroundActive = false
+        }
+        stopSelf(startId)
     }
 
     private fun buildNotification(title: String, content: String): Notification {
@@ -127,26 +152,27 @@ class FormatForegroundService : Service() {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.service_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.service_channel_desc)
-            }
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.service_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.service_channel_desc)
         }
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(channel)
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        try {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
+        if (isForegroundActive) {
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (_: Exception) {
             }
-        } catch (ignored: Exception) {}
+            isForegroundActive = false
+        }
+        releaseWakeLock()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

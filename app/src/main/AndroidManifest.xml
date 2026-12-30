@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- USB Host Hardware Feature required for direct userspace access without root -->
     <uses-feature
@@ -31,13 +32,14 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.UsbAdvance"
         android:largeHeap="true"
-        android:localeConfig="@xml/locales_config">
+        android:localeConfig="@xml/locales_config"
+        tools:targetApi="tiramisu">
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -52,11 +54,14 @@
                 android:resource="@xml/device_filter" />
         </activity>
 
-        <!-- Low Memory Killer resistant foreground service -->
+        <!-- Low Memory Killer resistant foreground service.
+             Android 14+ connectedDevice prerequisite is satisfied at runtime via UsbManager.requestPermission()
+             and android.hardware.usb.host (no Bluetooth/NFC manifest permission needed). -->
         <service
             android:name="org.usbadvance.feature.formatter.service.FormatForegroundService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice|dataSync" />
+            android:foregroundServiceType="connectedDevice|dataSync"
+            tools:ignore="ForegroundServicePermission" />
 
     </application>
 

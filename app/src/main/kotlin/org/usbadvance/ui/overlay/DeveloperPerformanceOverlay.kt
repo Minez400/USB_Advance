@@ -32,54 +32,57 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import java.util.Locale
 
 /**
- * Ultra-lightweight, zero-overhead performance overlay rendering real-time UI diagnostics:
- * - FPS: Smoothed 1-second rolling frame rate
+ * Lightweight performance overlay rendering real-time UI diagnostics only while [visible] is true:
+ * - FPS: 1-second rolling frame rate
  * - RAM: Active JVM heap memory vs Max heap
- * - CPU: Active app thread count
- * - GPU: Real frame render duration in milliseconds (actual Compose render pass time)
+ * - THR: Active JVM thread count
+ * - FT: Smoothed frame interval in milliseconds
  */
 @Composable
 fun DeveloperPerformanceOverlay(
     modifier: Modifier = Modifier,
     visible: Boolean = true
 ) {
-    if (!visible) return
-
     var fps by remember { mutableIntStateOf(60) }
-    var frameTimeMs by remember { mutableFloatStateOf(2.5f) }
+    var frameTimeMs by remember { mutableFloatStateOf(16.6f) }
     var ramUsedMb by remember { mutableLongStateOf(0L) }
     var ramMaxMb by remember { mutableLongStateOf(0L) }
-    var cpuThreads by remember { mutableIntStateOf(0) }
+    var activeThreads by remember { mutableIntStateOf(0) }
 
-    // Measure FPS and actual frame render latency via Compose Frame Clock
-    LaunchedEffect(Unit) {
+    // Only collect Choreographer frame timings while overlay is enabled
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
         var frameCount = 0
-        var lastFpsTimeNanos = withFrameNanos { it }
+        var lastPublishNanos = withFrameNanos { it }
+        var prevFrameNanos = lastPublishNanos
+        var emaFrameMs = 16.6f
 
         while (isActive) {
-            val renderStartNanos = System.nanoTime()
-            withFrameNanos { frameTimeNanos ->
-                val renderEndNanos = System.nanoTime()
-                val durationMs = (renderEndNanos - renderStartNanos) / 1_000_000f
-                // Exponential moving average for GPU frame rendering latency
-                frameTimeMs = (frameTimeMs * 0.85f) + (durationMs * 0.20f)
+            withFrameNanos { frameNanos ->
+                val intervalMs = ((frameNanos - prevFrameNanos).coerceAtLeast(0L)) / 1_000_000f
+                prevFrameNanos = frameNanos
+                if (intervalMs > 0f && intervalMs < 1000f) {
+                    emaFrameMs = (emaFrameMs * 0.80f) + (intervalMs * 0.20f)
+                }
 
                 frameCount++
-                val deltaNanos = frameTimeNanos - lastFpsTimeNanos
-                if (deltaNanos >= 1_000_000_000L) { // Rolling 1-second window
+                val deltaNanos = frameNanos - lastPublishNanos
+                if (deltaNanos >= 1_000_000_000L) {
                     val currentFps = ((frameCount * 1_000_000_000L) / deltaNanos).toInt()
                     fps = currentFps.coerceIn(0, 240)
+                    frameTimeMs = emaFrameMs
                     frameCount = 0
-                    lastFpsTimeNanos = frameTimeNanos
+                    lastPublishNanos = frameNanos
                 }
             }
         }
     }
 
-    // Refresh RAM & CPU statistics every 1.5 seconds
-    LaunchedEffect(Unit) {
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
         val runtime = Runtime.getRuntime()
         while (isActive) {
             val total = runtime.totalMemory()
@@ -88,16 +91,16 @@ fun DeveloperPerformanceOverlay(
 
             ramUsedMb = (total - free) / (1024 * 1024)
             ramMaxMb = max / (1024 * 1024)
-            cpuThreads = Thread.activeCount()
+            activeThreads = Thread.activeCount()
 
             delay(1500)
         }
     }
 
     val fpsColor = when {
-        fps >= 50 -> Color(0xFF10B981) // Green
-        fps >= 30 -> Color(0xFFFFB300) // Amber
-        else -> Color(0xFFEF4444) // Red
+        fps >= 50 -> Color(0xFF10B981)
+        fps >= 30 -> Color(0xFFFFB300)
+        else -> Color(0xFFEF4444)
     }
 
     AnimatedVisibility(
@@ -115,7 +118,6 @@ fun DeveloperPerformanceOverlay(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // FPS Indicator
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -135,45 +137,30 @@ fun DeveloperPerformanceOverlay(
                 )
             }
 
-            Text(
-                text = "|",
-                fontSize = 11.sp,
-                color = Color(0xFF475569)
-            )
+            Text(text = "|", fontSize = 11.sp, color = Color(0xFF475569))
 
-            // RAM Badge
             Text(
-                text = "RAM: ${ramUsedMb}/${ramMaxMb}MB",
+                text = "RAM: $ramUsedMb/${ramMaxMb}MB",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Monospace,
                 color = Color(0xFF38BDF8)
             )
 
-            Text(
-                text = "|",
-                fontSize = 11.sp,
-                color = Color(0xFF475569)
-            )
+            Text(text = "|", fontSize = 11.sp, color = Color(0xFF475569))
 
-            // CPU Threads Badge
             Text(
-                text = "CPU: $cpuThreads thr",
+                text = "THR: $activeThreads",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Monospace,
                 color = Color(0xFFA78BFA)
             )
 
-            Text(
-                text = "|",
-                fontSize = 11.sp,
-                color = Color(0xFF475569)
-            )
+            Text(text = "|", fontSize = 11.sp, color = Color(0xFF475569))
 
-            // GPU Frame Rendering Latency
             Text(
-                text = "GPU: %.1fms".format(frameTimeMs),
+                text = String.format(Locale.US, "FT: %.1fms", frameTimeMs),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Monospace,

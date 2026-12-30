@@ -2,6 +2,7 @@ package org.usbadvance.core.vfs.stream
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.usbadvance.core.storage.api.IBlockDevice
@@ -64,11 +65,8 @@ class LocalMediaStreamServerTest {
 
     @Test
     fun testHttpRangeRequestPartialContent() = runBlocking {
-        // Create 10,000 bytes of test data
         val testData = ByteArray(10000) { (it % 256).toByte() }
-        val fakeVfs = FakeVfs(testData)
-
-        val server = LocalMediaStreamServer(fakeVfs)
+        val server = LocalMediaStreamServer(FakeVfs(testData))
         server.start()
 
         try {
@@ -76,24 +74,66 @@ class LocalMediaStreamServerTest {
             assertTrue("Server should be assigned an ephemeral port", server.port > 0)
 
             val streamUrl = server.getStreamUrl("/test.mp4")
-            val url = URL(streamUrl)
+            assertTrue("Stream URL must include per-session token", streamUrl.contains("token="))
 
-            val conn = url.openConnection() as HttpURLConnection
+            val conn = URL(streamUrl).openConnection() as HttpURLConnection
             conn.setRequestProperty("Range", "bytes=500-999")
             conn.connect()
 
-            val responseCode = conn.responseCode
-            assertEquals(206, responseCode)
+            assertEquals(206, conn.responseCode)
             assertEquals("bytes 500-999/10000", conn.getHeaderField("Content-Range"))
             assertEquals(500, conn.contentLength)
 
             val receivedBytes = conn.inputStream.readBytes()
             assertEquals(500, receivedBytes.size)
-
-            // Verify content matches expected slice
             for (i in 0 until 500) {
                 assertEquals(testData[500 + i], receivedBytes[i])
             }
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun testRejectsUnauthorizedMalformedAndMultiRangeRequestsAndRestarts() = runBlocking {
+        val testData = ByteArray(1024) { it.toByte() }
+        val server = LocalMediaStreamServer(FakeVfs(testData))
+        server.start()
+
+        try {
+            val port = server.port
+
+            // 1. Missing token => 403 Forbidden
+            val noTokenConn = URL("http://127.0.0.1:$port/stream?path=%2Ftest.mp4").openConnection() as HttpURLConnection
+            assertEquals(403, noTokenConn.responseCode)
+
+            // 2. Wrong token => 403 Forbidden
+            val wrongTokenConn = URL("http://127.0.0.1:$port/stream?path=%2Ftest.mp4&token=deadbeef").openConnection() as HttpURLConnection
+            assertEquals(403, wrongTokenConn.responseCode)
+
+            // 3. Valid token but malformed percent-encoding => 400 Bad Request
+            val validUrl = server.getStreamUrl("/test.mp4")
+            val token = validUrl.substringAfter("token=").substringBefore("&")
+            val badEncConn = URL("http://127.0.0.1:$port/stream?token=$token&path=%ZZ").openConnection() as HttpURLConnection
+            assertEquals(400, badEncConn.responseCode)
+
+            // 4. Multi-range header => 416 Range Not Satisfiable
+            val multiRangeConn = URL(validUrl).openConnection() as HttpURLConnection
+            multiRangeConn.setRequestProperty("Range", "bytes=0-10,20-30")
+            assertEquals(416, multiRangeConn.responseCode)
+        } finally {
+            server.close()
+        }
+
+        assertFalse(server.isRunning)
+
+        // 5. Server supports clean restart after close()
+        server.start()
+        try {
+            assertTrue(server.isRunning)
+            val conn = URL(server.getStreamUrl("/test.mp4")).openConnection() as HttpURLConnection
+            assertEquals(200, conn.responseCode)
+            assertEquals(1024, conn.inputStream.readBytes().size)
         } finally {
             server.close()
         }

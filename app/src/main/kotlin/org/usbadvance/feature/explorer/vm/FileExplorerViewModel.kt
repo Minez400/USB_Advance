@@ -1,32 +1,38 @@
 package org.usbadvance.feature.explorer.vm
 
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import org.usbadvance.core.transfer.TransferStatus
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.usbadvance.core.partition.PartitionManager
 import org.usbadvance.core.storage.api.IBlockDevice
+import org.usbadvance.core.storage.api.IPartition
 import org.usbadvance.core.storage.api.IStorageDevice
 import org.usbadvance.core.storage.model.FilesystemType
 import org.usbadvance.core.transfer.TransferItem
 import org.usbadvance.core.transfer.TransferManager
+import org.usbadvance.core.transfer.TransferStatus
 import org.usbadvance.core.vfs.VfsFactory
 import org.usbadvance.core.vfs.api.IVirtualFileSystem
+import org.usbadvance.core.vfs.common.VfsPathUtils
 import org.usbadvance.core.vfs.model.ContiguityInfo
 import org.usbadvance.core.vfs.model.FsEntry
 import org.usbadvance.core.vfs.stream.LocalMediaStreamServer
-import java.io.OutputStream
-
-import org.usbadvance.core.storage.api.IPartition
+import org.usbadvance.session.UsbSessionCoordinator
+import java.io.IOException
 
 data class BreadcrumbItem(
     val path: String,
@@ -47,7 +53,6 @@ data class FileExplorerUiState(
     val selectedEntry: FsEntry? = null,
     val contiguityInfo: ContiguityInfo? = null,
     val isCheckingContiguity: Boolean = false,
-    val streamUrl: String? = null,
     val activeTransfer: TransferItem? = null,
     val errorMessage: String? = null,
     val transientMessage: String? = null,
@@ -56,6 +61,7 @@ data class FileExplorerUiState(
 )
 
 class FileExplorerViewModel(
+    private val sessionCoordinator: UsbSessionCoordinator,
     private val transferManager: TransferManager = TransferManager()
 ) : ViewModel() {
 
@@ -66,14 +72,26 @@ class FileExplorerViewModel(
     private var activeBlockDevice: IBlockDevice? = null
     private var streamServer: LocalMediaStreamServer? = null
     private var currentStorageDevice: IStorageDevice? = null
+    @Volatile
     private var mountedDeviceId: String? = null
 
-    /** Serializes every operation that modifies the filesystem (FAT/bitmap/directory writes). */
-    private val writeMutex = Mutex()
+    /** Pending export entry stored in ViewModel so SAF CreateDocument survives Activity recreation. */
+    @Volatile
+    private var pendingExportEntry: FsEntry? = null
+
+    /** Serializes every VFS operation AND shared with LocalMediaStreamServer. */
+    private val vfsMutex = Mutex()
+    private var mountJob: Job? = null
     private var loadJob: Job? = null
     private var contiguityJob: Job? = null
+    private var transferJob: Job? = null
 
-    /** Short-lived feedback message (shown as a Snackbar) that does not hide the file list. */
+    init {
+        sessionCoordinator.registerReaderReleaser { deviceId ->
+            releaseSession(deviceId)
+        }
+    }
+
     fun consumeTransientMessage() {
         _uiState.update { it.copy(transientMessage = null) }
     }
@@ -82,123 +100,163 @@ class FileExplorerViewModel(
         _uiState.update { it.copy(transientMessage = message) }
     }
 
+    fun prepareExport(entry: FsEntry) {
+        pendingExportEntry = entry
+    }
+
+    fun completePendingExport(destinationUri: Uri?, contentResolver: ContentResolver) {
+        val target = pendingExportEntry
+        pendingExportEntry = null
+        if (destinationUri != null && target != null) {
+            exportFileToUri(target, destinationUri, contentResolver)
+        }
+    }
+
     /**
-     * Mounts [device] unless it is already mounted (e.g. screen re-entered after the
-     * document picker). Use [force] for explicit retries or partition switches.
+     * Releases all open USB / VFS / HTTP stream resources for [deviceId] (or any device if null).
+     * Invoked automatically by [UsbSessionCoordinator] before Format, ISO Burn, Benchmark, Fake Scan,
+     * Eject, or physical USB detach.
+     */
+    suspend fun releaseSession(deviceId: String? = null) {
+        if (deviceId != null && mountedDeviceId != deviceId) return
+        mountJob?.cancel()
+        loadJob?.cancel()
+        contiguityJob?.cancel()
+        transferJob?.cancel()
+        _uiState.value.activeTransfer?.let { transferManager.cancelTransfer(it.id) }
+
+        withContext(NonCancellable + Dispatchers.IO) {
+            vfsMutex.withLock {
+                closeResourcesLocked()
+            }
+            _uiState.update {
+                it.copy(
+                    isMounting = false,
+                    isLoadingDirectory = false,
+                    activeTransfer = null,
+                    selectedEntry = null,
+                    contiguityInfo = null
+                )
+            }
+        }
+    }
+
+    private fun closeResourcesLocked() {
+        runCatching { streamServer?.close() }
+        streamServer = null
+        runCatching { activeVfs?.close() }
+        activeVfs = null
+        runCatching { activeBlockDevice?.close() }
+        activeBlockDevice = null
+        mountedDeviceId = null
+    }
+
+    /**
+     * Mounts [device] unless it is already mounted (e.g., returning from SAF file picker).
+     * Use [force] for explicit retries or partition switches.
      */
     fun mountDevice(device: IStorageDevice, partitionIndex: Int? = null, force: Boolean = false) {
         if (!force && partitionIndex == null && mountedDeviceId == device.id && activeVfs != null) return
-        if (_uiState.value.activeTransfer?.status == TransferStatus.IN_PROGRESS) {
+        if (_uiState.value.activeTransfer?.status == TransferStatus.IN_PROGRESS || transferJob?.isActive == true) {
             notify("Aguarde a transferência terminar antes de remontar a unidade.")
             return
         }
         currentStorageDevice = device
-        viewModelScope.launch(Dispatchers.IO) {
+        mountJob?.cancel()
+        loadJob?.cancel()
+        contiguityJob?.cancel()
+        mountJob = viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isMounting = true, errorMessage = null) }
-            writeMutex.withLock {
-            try {
-                // Ensure previous devices/servers are closed before opening new session
-                runCatching { streamServer?.close() }
-                runCatching { activeVfs?.close() }
-                runCatching { activeBlockDevice?.close() }
-                streamServer = null
-                activeVfs = null
-                activeBlockDevice = null
-                mountedDeviceId = null
-
-                val blockDevice = device.openBlockDevice()
-                activeBlockDevice = blockDevice
-
-                // Resolve partitions
-                val partitions = if (device.partitions.isNotEmpty()) {
-                    device.partitions
-                } else {
-                    PartitionManager.scanPartitions(blockDevice)
-                }
-
-                // Prepare candidates to mount
-                val candidatesToTry: List<Pair<Int, IPartition?>> = if (partitionIndex != null) {
-                    listOf(partitionIndex to partitions.getOrNull(partitionIndex))
-                } else if (partitions.isNotEmpty()) {
-                    // Try data partitions first (exFAT, FAT32, NTFS, or largest partition), then others
-                    val prioritized = partitions.withIndex().sortedWith(
-                        compareByDescending<IndexedValue<IPartition>> {
-                            it.value.filesystem in setOf(FilesystemType.EXFAT, FilesystemType.FAT32, FilesystemType.NTFS, FilesystemType.EXT4)
-                        }.thenByDescending { it.value.sizeBytes }
-                    )
-                    prioritized.map { it.index to it.value } + listOf(0 to null) // Superfloppy fallback
-                } else {
-                    listOf(0 to null) // Single raw partition / Superfloppy at LBA 0
-                }
-
+            val mountedSuccessfully = vfsMutex.withLock {
+                var openedBlockDevice: IBlockDevice? = null
                 var mountedVfs: IVirtualFileSystem? = null
-                var mountedIndex = 0
-                var lastError: Throwable? = null
+                try {
+                    loadJob?.cancel()
+                    contiguityJob?.cancel()
+                    closeResourcesLocked()
 
-                for ((idx, part) in candidatesToTry) {
-                    val startLba = part?.startLba ?: 0L
-                    val sectorCount = part?.sectorCount ?: blockDevice.totalSectors
+                    val blockDevice = device.openBlockDevice()
+                    openedBlockDevice = blockDevice
 
-                    val result = VfsFactory.mount(blockDevice, startLba, sectorCount)
-                    if (result.isSuccess) {
-                        mountedVfs = result.getOrNull()
-                        mountedIndex = idx
-                        break
-                    } else {
-                        lastError = result.exceptionOrNull()
+                    val mountResult = VfsFactory.mountBestPartition(
+                        blockDevice = blockDevice,
+                        knownPartitions = device.partitions,
+                        explicitPartitionIndex = partitionIndex
+                    )
+                    val mounted = mountResult.getOrNull()
+                    if (mounted == null) {
+                        runCatching { blockDevice.close() }
+                        openedBlockDevice = null
+                        _uiState.update {
+                            it.copy(
+                                isMounting = false,
+                                errorMessage = mountResult.exceptionOrNull()?.message
+                                    ?: "Não foi possível montar a partição USB. Verifique o formato (exFAT, FAT32, NTFS)."
+                            )
+                        }
+                        return@withLock false
                     }
-                }
 
-                if (mountedVfs == null) {
+                    val vfs = mounted.vfs
+                    mountedVfs = vfs
+                    activeBlockDevice = blockDevice
+                    activeVfs = vfs
+                    mountedDeviceId = device.id
+
                     _uiState.update {
                         it.copy(
                             isMounting = false,
-                            errorMessage = lastError?.message ?: "Não foi possível montar a partição USB. Verifique o formato do sistema de arquivos (exFAT, FAT32, NTFS)."
+                            volumeLabel = vfs.volumeLabel,
+                            totalSpaceBytes = vfs.totalSpaceBytes,
+                            freeSpaceBytes = vfs.freeSpaceBytes,
+                            filesystemType = vfs.filesystemType,
+                            isReadOnly = vfs.isReadOnly,
+                            partitions = mounted.partitions,
+                            currentPartitionIndex = mounted.partitionIndex,
+                            currentPath = "/",
+                            entries = emptyList(),
+                            errorMessage = null
                         )
                     }
-                    return@withLock
-                }
 
-                val vfs = mountedVfs
-                activeVfs = vfs
-                mountedDeviceId = device.id
-
-                _uiState.update {
-                    it.copy(
-                        isMounting = false,
-                        volumeLabel = vfs.volumeLabel,
-                        totalSpaceBytes = vfs.totalSpaceBytes,
-                        freeSpaceBytes = vfs.freeSpaceBytes,
-                        filesystemType = vfs.filesystemType,
-                        isReadOnly = vfs.isReadOnly,
-                        partitions = partitions,
-                        currentPartitionIndex = mountedIndex,
-                        currentPath = "/",
-                        entries = emptyList(),
-                        errorMessage = null
-                    )
+                    // Start HTTP streaming server sharing vfsMutex to prevent concurrent USB BOT races
+                    try {
+                        val server = LocalMediaStreamServer(vfs, vfsIoMutex = vfsMutex)
+                        server.start()
+                        streamServer = server
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (se: Exception) {
+                        android.util.Log.w("FileExplorerVM", "Local media streaming server unavailable: ${se.message}")
+                    }
+                    true
+                } catch (e: CancellationException) {
+                    runCatching { streamServer?.close() }
+                    streamServer = null
+                    runCatching { mountedVfs?.close() }
+                    activeVfs = null
+                    runCatching { openedBlockDevice?.close() }
+                    activeBlockDevice = null
+                    mountedDeviceId = null
+                    throw e
+                } catch (e: Exception) {
+                    runCatching { streamServer?.close() }
+                    streamServer = null
+                    runCatching { mountedVfs?.close() }
+                    activeVfs = null
+                    runCatching { openedBlockDevice?.close() }
+                    activeBlockDevice = null
+                    mountedDeviceId = null
+                    _uiState.update {
+                        it.copy(
+                            isMounting = false,
+                            errorMessage = "Erro ao acessar unidade USB: ${e.localizedMessage ?: e.message}"
+                        )
+                    }
+                    false
                 }
-
-                // Start HTTP streaming daemon (optional for media playback)
-                try {
-                    val server = LocalMediaStreamServer(vfs)
-                    server.start()
-                    streamServer = server
-                } catch (se: Throwable) {
-                    android.util.Log.w("FileExplorerVM", "Local media streaming server unavailable: ${se.message}")
-                }
-            } catch (e: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        isMounting = false,
-                        errorMessage = "Erro ao acessar unidade USB: ${e.localizedMessage ?: e.message}"
-                    )
-                }
-                return@withLock
             }
-            }
-            // Load root directory (outside the lock so it is not blocked by itself)
-            if (activeVfs != null) loadDirectory("/")
+            if (mountedSuccessfully) loadDirectory("/")
         }
     }
 
@@ -210,34 +268,38 @@ class FileExplorerViewModel(
     fun retryMount(device: IStorageDevice) = mountDevice(device, force = true)
 
     fun loadDirectory(path: String) {
-        val vfs = activeVfs ?: return
         loadJob?.cancel()
         loadJob = viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isLoadingDirectory = true, errorMessage = null) }
             try {
-                val rawEntries = writeMutex.withLock { vfs.listEntries(path) }
+                val (rawEntries, updatedFreeBytes) = vfsMutex.withLock {
+                    val vfs = activeVfs ?: return@withLock null
+                    val entries = vfs.listEntries(path)
+                    entries to runCatching { vfs.freeSpaceBytes }.getOrDefault(-1L)
+                } ?: run {
+                    _uiState.update { it.copy(isLoadingDirectory = false) }
+                    return@launch
+                }
 
-                // Sort: folders first, then alphabetical
                 val sorted = rawEntries.sortedWith(
                     compareByDescending<FsEntry> { it.isDirectory }
                         .thenBy { it.name.lowercase() }
                 )
 
                 val breadcrumbs = buildBreadcrumbs(path)
-
                 _uiState.update {
                     it.copy(
                         isLoadingDirectory = false,
                         currentPath = path,
                         breadcrumbs = breadcrumbs,
                         entries = sorted,
-                        freeSpaceBytes = runCatching { vfs.freeSpaceBytes }.getOrDefault(it.freeSpaceBytes),
+                        freeSpaceBytes = if (updatedFreeBytes >= 0L) updatedFreeBytes else it.freeSpaceBytes,
                         contiguityInfo = null
                     )
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 throw e
-            } catch (e: Throwable) {
+            } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         isLoadingDirectory = false,
@@ -248,11 +310,9 @@ class FileExplorerViewModel(
         }
     }
 
-    /** Returns true if navigation was handled (i.e. we were not at the root). */
     fun navigateUp(): Boolean {
         val current = _uiState.value.currentPath
         if (current == "/" || current.isEmpty()) return false
-
         val parent = current.substringBeforeLast('/', "")
         val target = if (parent.isEmpty()) "/" else parent
         loadDirectory(target)
@@ -268,20 +328,24 @@ class FileExplorerViewModel(
     }
 
     fun checkContiguity(entry: FsEntry) {
-        val vfs = activeVfs ?: return
         contiguityJob?.cancel()
         contiguityJob = viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isCheckingContiguity = true) }
             try {
-                val info = writeMutex.withLock { vfs.checkContiguity(entry.fullPath) }
-                _uiState.update {
-                    if (it.selectedEntry?.fullPath == entry.fullPath)
-                        it.copy(isCheckingContiguity = false, contiguityInfo = info)
-                    else it.copy(isCheckingContiguity = false)
+                val info = vfsMutex.withLock {
+                    val vfs = activeVfs ?: return@withLock null
+                    vfs.checkContiguity(entry.fullPath)
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
+                _uiState.update {
+                    if (it.selectedEntry?.fullPath == entry.fullPath) {
+                        it.copy(isCheckingContiguity = false, contiguityInfo = info)
+                    } else {
+                        it.copy(isCheckingContiguity = false)
+                    }
+                }
+            } catch (e: CancellationException) {
                 throw e
-            } catch (e: Throwable) {
+            } catch (_: Exception) {
                 _uiState.update { it.copy(isCheckingContiguity = false) }
             }
         }
@@ -290,41 +354,49 @@ class FileExplorerViewModel(
     fun getStreamUrl(entry: FsEntry): String? {
         val server = streamServer ?: return null
         if (!server.isRunning) return null
-        return server.getStreamUrl(entry.fullPath)
+        return try {
+            server.getStreamUrl(entry.fullPath)
+        } catch (_: Exception) {
+            null
+        }
     }
 
-    /** Imports several files sequentially (parallel writes would corrupt the allocation table). */
-    fun importFilesFromUris(uris: List<android.net.Uri>, contentResolver: android.content.ContentResolver) {
+    /** Imports files sequentially; cancels the entire remaining batch if the user cancels. */
+    fun importFilesFromUris(uris: List<Uri>, contentResolver: ContentResolver) {
         if (uris.isEmpty()) return
-        val vfs = activeVfs ?: return
-        if (vfs.isReadOnly) {
-            notify("A unidade USB está montada em modo somente leitura.")
+        if (transferJob?.isActive == true) {
+            notify("Já existe uma transferência em andamento.")
             return
         }
         val targetDir = _uiState.value.currentPath
-        viewModelScope.launch(Dispatchers.IO) {
-            var ok = 0
-            for (uri in uris) {
-                if (importSingle(vfs, uri, contentResolver, targetDir)) ok++
-            }
-            _uiState.update { it.copy(activeTransfer = null) }
-            if (_uiState.value.currentPath == targetDir) loadDirectory(targetDir)
-            if (ok > 0) {
-                notify(
-                    if (ok == uris.size) "$ok arquivo(s) copiado(s) para o USB."
-                    else "$ok de ${uris.size} arquivo(s) copiado(s)."
-                )
+        transferJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                var ok = 0
+                for (uri in uris) {
+                    val imported = importSingle(uri, contentResolver, targetDir)
+                    if (imported) ok++
+                    if (_uiState.value.activeTransfer?.status == TransferStatus.CANCELLED) break
+                }
+                _uiState.update { it.copy(activeTransfer = null) }
+                if (_uiState.value.currentPath == targetDir) loadDirectory(targetDir)
+                if (ok > 0) {
+                    notify(
+                        if (ok == uris.size) "$ok arquivo(s) copiado(s) para o USB."
+                        else "$ok de ${uris.size} arquivo(s) copiado(s)."
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(activeTransfer = null) }
+                if (_uiState.value.currentPath == targetDir) loadDirectory(targetDir)
+            } finally {
+                transferJob = null
             }
         }
     }
 
-    fun importFileFromUri(uri: android.net.Uri, contentResolver: android.content.ContentResolver) =
-        importFilesFromUris(listOf(uri), contentResolver)
-
     private suspend fun importSingle(
-        vfs: IVirtualFileSystem,
-        uri: android.net.Uri,
-        contentResolver: android.content.ContentResolver,
+        uri: Uri,
+        contentResolver: ContentResolver,
         currentDir: String
     ): Boolean {
         return try {
@@ -333,9 +405,9 @@ class FileExplorerViewModel(
 
             contentResolver.query(uri, null, null, null, null)?.use {
                 if (it.moveToFirst()) {
-                    val nameIndex = it.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                    val sizeIndex = it.getColumnIndex(android.provider.OpenableColumns.SIZE)
-                    if (nameIndex != -1) {
+                    val nameIndex = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIndex = it.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIndex != -1 && !it.isNull(nameIndex)) {
                         fileName = it.getString(nameIndex) ?: fileName
                     }
                     if (sizeIndex != -1 && !it.isNull(sizeIndex)) {
@@ -344,24 +416,27 @@ class FileExplorerViewModel(
                 }
             }
 
-            // Characters forbidden on FAT/exFAT/NTFS
             fileName = fileName.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_").trim().trimEnd('.')
                 .ifEmpty { "arquivo_usb" }
 
-            if (totalBytes > 0 && totalBytes > vfs.freeSpaceBytes) {
-                notify("Espaço insuficiente no USB para '$fileName'.")
-                return false
-            }
-            if (totalBytes >= 4L * 1024 * 1024 * 1024 && vfs.filesystemType == FilesystemType.FAT32) {
-                notify("'$fileName' tem 4 GB ou mais — o FAT32 não suporta. Use exFAT ou divida o arquivo.")
-                return false
-            }
-
             val inputStream = contentResolver.openInputStream(uri)
-                ?: throw java.io.IOException("Não foi possível acessar o arquivo selecionado")
+                ?: throw IOException("Não foi possível acessar o arquivo selecionado")
 
             inputStream.use { input ->
-                writeMutex.withLock {
+                vfsMutex.withLock {
+                    val vfs = activeVfs ?: return@withLock false
+                    if (vfs.isReadOnly) {
+                        notify("A unidade USB está montada em modo somente leitura.")
+                        return@withLock false
+                    }
+                    if (totalBytes > 0 && totalBytes > vfs.freeSpaceBytes) {
+                        notify("Espaço insuficiente no USB para '$fileName'.")
+                        return@withLock false
+                    }
+                    if (totalBytes >= 4L * 1024 * 1024 * 1024 && vfs.filesystemType == FilesystemType.FAT32) {
+                        notify("'$fileName' tem 4 GB ou mais — o FAT32 não suporta. Use exFAT ou divida o arquivo.")
+                        return@withLock false
+                    }
                     transferManager.importFile(
                         vfs = vfs,
                         destinationDir = currentDir,
@@ -373,23 +448,27 @@ class FileExplorerViewModel(
                     }
                 }
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
             throw e
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             notify("Erro ao copiar arquivo para USB: ${e.message}")
             false
         }
     }
 
-    fun exportFileToUri(entry: FsEntry, destinationUri: android.net.Uri, contentResolver: android.content.ContentResolver) {
-        val vfs = activeVfs ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+    fun exportFileToUri(entry: FsEntry, destinationUri: Uri, contentResolver: ContentResolver) {
+        if (transferJob?.isActive == true) {
+            notify("Já existe uma transferência em andamento.")
+            return
+        }
+        transferJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val outputStream = contentResolver.openOutputStream(destinationUri)
-                    ?: throw java.io.IOException("Não foi possível abrir o local de destino no celular")
+                    ?: throw IOException("Não foi possível abrir o local de destino no celular")
 
                 val success = outputStream.use { out ->
-                    writeMutex.withLock {
+                    vfsMutex.withLock {
+                        val vfs = activeVfs ?: return@withLock false
                         transferManager.exportFile(
                             vfs = vfs,
                             sourceVfsPath = entry.fullPath,
@@ -402,33 +481,34 @@ class FileExplorerViewModel(
 
                 if (success) {
                     notify("'${entry.name}' salvo no celular.")
-                    kotlinx.coroutines.delay(1200)
+                    delay(1200)
                 }
                 _uiState.update { it.copy(activeTransfer = null) }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Throwable) {
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(activeTransfer = null) }
+            } catch (e: Exception) {
                 _uiState.update { it.copy(activeTransfer = null) }
                 notify("Erro ao salvar arquivo no celular: ${e.message}")
+            } finally {
+                transferJob = null
             }
         }
     }
 
     fun cancelActiveTransfer() {
-        val active = _uiState.value.activeTransfer ?: return
-        transferManager.cancelTransfer(active.id)
+        _uiState.value.activeTransfer?.let { transferManager.cancelTransfer(it.id) }
+        transferJob?.cancel()
     }
 
     fun createDirectory(folderName: String) {
-        val vfs = activeVfs ?: return
+        if (transferJob?.isActive == true) {
+            notify("Aguarde a transferência terminar.")
+            return
+        }
         val trimmed = folderName.trim()
         if (trimmed.isEmpty()) return
         if (Regex("[\\\\/:*?\"<>|]").containsMatchIn(trimmed) || trimmed == "." || trimmed == "..") {
             notify("Nome de pasta inválido. Evite os caracteres \\ / : * ? \" < > |")
-            return
-        }
-        if (vfs.isReadOnly) {
-            notify("A unidade USB está montada em modo somente leitura.")
             return
         }
 
@@ -439,29 +519,44 @@ class FileExplorerViewModel(
                     notify("Já existe um item chamado '$trimmed'.")
                     return@launch
                 }
-                val targetPath = if (current == "/" || current.isEmpty()) "/$trimmed" else "$current/$trimmed"
-                val success = writeMutex.withLock { vfs.createDirectory(targetPath) }
+                val targetPath = VfsPathUtils.join(current, trimmed)
+                val success = vfsMutex.withLock {
+                    val vfs = activeVfs ?: return@withLock false
+                    if (vfs.isReadOnly) {
+                        notify("A unidade USB está montada em modo somente leitura.")
+                        return@withLock false
+                    }
+                    vfs.createDirectory(targetPath)
+                }
                 if (success) {
                     loadDirectory(current)
                 } else {
                     notify("Não foi possível criar a pasta '$trimmed'.")
                 }
-            } catch (e: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 notify("Erro ao criar pasta: ${e.message}")
             }
         }
     }
 
     fun deleteEntry(entry: FsEntry) {
-        val vfs = activeVfs ?: return
-        if (vfs.isReadOnly) {
-            notify("A unidade USB está montada em modo somente leitura.")
+        if (transferJob?.isActive == true) {
+            notify("Aguarde a transferência terminar.")
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val current = _uiState.value.currentPath
-                val success = writeMutex.withLock { vfs.deleteEntry(entry.fullPath) }
+                val success = vfsMutex.withLock {
+                    val vfs = activeVfs ?: return@withLock false
+                    if (vfs.isReadOnly) {
+                        notify("A unidade USB está montada em modo somente leitura.")
+                        return@withLock false
+                    }
+                    vfs.deleteEntry(entry.fullPath)
+                }
                 if (success) {
                     _uiState.update { it.copy(selectedEntry = null) }
                     loadDirectory(current)
@@ -469,19 +564,10 @@ class FileExplorerViewModel(
                 } else {
                     notify("Não foi possível excluir '${entry.name}'. Verifique se a pasta está vazia.")
                 }
-            } catch (e: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 notify("Erro ao excluir: ${e.message}")
-            }
-        }
-    }
-
-    fun exportFile(entry: FsEntry, outputStream: OutputStream) {
-        val vfs = activeVfs ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            writeMutex.withLock {
-                transferManager.exportFile(vfs, entry.fullPath, outputStream) { updatedItem ->
-                    _uiState.update { it.copy(activeTransfer = updatedItem) }
-                }
             }
         }
     }
@@ -505,8 +591,10 @@ class FileExplorerViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        runCatching { streamServer?.close() }
-        runCatching { activeVfs?.close() }
-        runCatching { activeBlockDevice?.close() }
+        mountJob?.cancel()
+        loadJob?.cancel()
+        contiguityJob?.cancel()
+        transferJob?.cancel()
+        closeResourcesLocked()
     }
 }

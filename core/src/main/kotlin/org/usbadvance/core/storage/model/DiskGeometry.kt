@@ -1,12 +1,32 @@
 package org.usbadvance.core.storage.model
 
+import java.util.Locale
+import kotlin.math.ln
+import kotlin.math.pow
+
+/**
+ * Formats [bytes] into human-readable units (B, KB, MB, GB, TB, PB, EB).
+ */
+fun formatByteSize(bytes: Long, decimals: Int = 1, zeroLabel: String = "0 B"): String {
+    if (bytes <= 0L) return zeroLabel
+    if (bytes < 1024L) return "$bytes B"
+    val units = "KMGTPE"
+    var exp = (ln(bytes.toDouble()) / ln(1024.0)).toInt().coerceIn(1, units.length)
+    var value = bytes / 1024.0.pow(exp.toDouble())
+    if (value >= 1023.95 && exp < units.length) {
+        exp++
+        value = bytes / 1024.0.pow(exp.toDouble())
+    }
+    return String.format(Locale.US, "%.${decimals}f %sB", value, units[exp - 1])
+}
+
 /**
  * Geometric and dimensional representation of a physical block storage unit.
  */
 data class DiskGeometry(
-    val sectorSize: Int, // Typically 512 or 4096 bytes
-    val totalSectors: Long, // Total number of Logical Block Addresses (LBA)
-    val capacityBytes: Long = totalSectors * sectorSize
+    val sectorSize: Int,
+    val totalSectors: Long,
+    val capacityBytes: Long = computeCapacityBytes(totalSectors, sectorSize)
 ) {
     init {
         require(sectorSize > 0 && (sectorSize and (sectorSize - 1)) == 0) {
@@ -17,15 +37,16 @@ data class DiskGeometry(
         }
     }
 
-    /**
-     * Returns human-readable formatted capacity string (e.g., 32.00 GB, 447.13 GB).
-     */
-    fun getFormattedCapacity(): String {
-        val bytes = capacityBytes
-        if (bytes <= 0) return "--"
-        if (bytes < 1024) return "$bytes B"
-        val exp = (Math.log(bytes.toDouble()) / Math.log(1024.0)).toInt()
-        val pre = "KMGTPE"[exp - 1]
-        return String.format("%.2f %sB", bytes / Math.pow(1024.0, exp.toDouble()), pre)
+    fun getFormattedCapacity(): String = formatByteSize(capacityBytes, decimals = 2, zeroLabel = "--")
+
+    companion object {
+        fun computeCapacityBytes(totalSectors: Long, sectorSize: Int): Long {
+            if (totalSectors <= 0L || sectorSize <= 0) return 0L
+            return if (totalSectors <= Long.MAX_VALUE / sectorSize.toLong()) {
+                totalSectors * sectorSize.toLong()
+            } else {
+                Long.MAX_VALUE
+            }
+        }
     }
 }

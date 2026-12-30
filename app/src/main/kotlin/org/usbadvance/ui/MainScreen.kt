@@ -16,13 +16,14 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.navigation.NavController
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -36,7 +37,7 @@ import org.usbadvance.feature.diagnostic.ui.ToolsHubScreen
 import org.usbadvance.feature.settings.ui.SettingsScreen
 import org.usbadvance.feature.settings.vm.SettingsViewModel
 
-sealed class BottomNavItem(val route: String, val titleRes: Int, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
+sealed class BottomNavItem(val route: String, val titleRes: Int, val icon: ImageVector) {
     object Devices : BottomNavItem("device_list", R.string.bottom_nav_devices, Icons.AutoMirrored.Filled.List)
     object Tools : BottomNavItem("tools_hub", R.string.tools_nav_title, Icons.Default.Build)
     object Settings : BottomNavItem("settings", R.string.settings_title, Icons.Default.Settings)
@@ -47,19 +48,20 @@ sealed class BottomNavItem(val route: String, val titleRes: Int, val icon: andro
 fun MainScreen(
     deviceListViewModel: DeviceListViewModel,
     settingsViewModel: SettingsViewModel,
-    rootNavController: NavController,
     onDeviceSelected: (IStorageDevice) -> Unit,
-    onNavigateToExplorer: (IStorageDevice) -> Unit = {},
     onNavigateToBenchmark: (IStorageDevice) -> Unit,
-    onNavigateToFakeDetector: (IStorageDevice) -> Unit
+    onNavigateToFakeDetector: (IStorageDevice) -> Unit,
+    modifier: Modifier = Modifier,
+    onNavigateToExplorer: (IStorageDevice) -> Unit = {}
 ) {
     val navController = rememberNavController()
-    val items = listOf(BottomNavItem.Devices, BottomNavItem.Tools, BottomNavItem.Settings)
+    val items = remember { listOf(BottomNavItem.Devices, BottomNavItem.Tools, BottomNavItem.Settings) }
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
     Scaffold(
+        modifier = modifier,
         topBar = {
             val item = items.find { it.route == currentRoute }
             val title = if (item != null) stringResource(item.titleRes) else stringResource(R.string.app_name)
@@ -134,7 +136,7 @@ fun MainScreen(
                 )
             }
             composable(BottomNavItem.Settings.route) {
-                SettingsScreen(viewModel = settingsViewModel, onBack = null)
+                SettingsScreen(viewModel = settingsViewModel)
             }
         }
     }

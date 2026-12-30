@@ -1,18 +1,31 @@
 #include "Ext4Formatter.hpp"
+#include "CommonBinaryIo.hpp"
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <vector>
-#include <chrono>
-#include <random>
-#include <algorithm>
 
 namespace usbadvance {
 
-uint32_t Ext4Formatter::calculateOptimalBlockSize(uint64_t capacity_bytes) {
-    if (capacity_bytes < 512ULL * 1024 * 1024) {
-        return 1024; // 1 KB
-    } else {
-        return 4096; // 4 KB standard Linux kernel block size
+namespace {
+
+bool isPowerOf(uint32_t value, uint32_t base) {
+    if (value < base) return false;
+    while (value % base == 0) {
+        value /= base;
     }
+    return value == 1;
+}
+
+bool groupHasSuperBackup(uint32_t group) {
+    return group == 0 || group == 1 || isPowerOf(group, 3) || isPowerOf(group, 5) || isPowerOf(group, 7);
+}
+
+} // namespace
+
+uint32_t Ext4Formatter::calculateOptimalBlockSize(uint64_t capacity_bytes, uint32_t sector_size) {
+    uint32_t preferred = (capacity_bytes < 512ULL * 1024 * 1024) ? 1024u : 4096u;
+    return std::max(preferred, sector_size);
 }
 
 bool Ext4Formatter::format(
@@ -24,185 +37,307 @@ bool Ext4Formatter::format(
 
     const uint32_t sector_size = params.sector_size;
     const uint64_t total_sectors = params.sector_count;
-    const uint64_t capacity_bytes = total_sectors * sector_size;
+    uint64_t capacity_bytes = 0;
+    uint64_t end_lba = 0;
+    if (!isPowerOfTwo(sector_size) || sector_size < 512 || sector_size > 4096 ||
+        total_sectors < 1024 ||
+        !safeMulU64(total_sectors, sector_size, capacity_bytes) ||
+        !safeAddU64(params.start_lba, total_sectors, end_lba)) {
+        return false;
+    }
 
-    const uint32_t block_size = 4096; // 4 KB standard block size
+    uint32_t block_size = params.cluster_size_bytes;
+    if (block_size == 0) {
+        block_size = calculateOptimalBlockSize(capacity_bytes, sector_size);
+    } else if (block_size > 4096) {
+        block_size = 4096;
+    }
+    if (!isPowerOfTwo(block_size) || block_size < 1024 || block_size > 4096 || block_size < sector_size) {
+        return false;
+    }
+
     const uint32_t sectors_per_block = block_size / sector_size;
-    const uint64_t total_blocks = capacity_bytes / block_size;
+    uint64_t total_blocks = capacity_bytes / block_size;
+    const uint32_t s_first_data_block = (block_size == 1024) ? 1u : 0u;
+    const uint32_t s_log_block_size = (block_size == 1024) ? 0u : ((block_size == 2048) ? 1u : 2u);
+    const uint32_t blocks_per_group = block_size * 8u;
+    if (total_blocks <= s_first_data_block + 64) {
+        return false;
+    }
 
-    const uint32_t blocks_per_group = 32768; // Standard Linux ext4 block group allocation
-    const uint32_t num_groups = static_cast<uint32_t>((total_blocks + blocks_per_group - 1) / blocks_per_group);
-
-    const uint32_t inodes_per_group = 8192;
     const uint32_t inode_size = 256;
-    const uint64_t total_inodes = num_groups * inodes_per_group;
+    const uint16_t desc_size = 64; // Required by INCOMPAT_64BIT
 
-    auto now = std::chrono::system_clock::now().time_since_epoch().count();
-    uint32_t format_time = static_cast<uint32_t>(now);
+    uint64_t usable_blocks = total_blocks - s_first_data_block;
+    uint64_t num_groups_64 = (usable_blocks + blocks_per_group - 1) / blocks_per_group;
+    if (num_groups_64 == 0 || num_groups_64 > 0xFFFFFFFFULL) {
+        return false;
+    }
+    uint32_t num_groups = static_cast<uint32_t>(num_groups_64);
 
-    progress_fn(20.0f, "Constructing ext4 Superblock...");
+    uint64_t grp0_max_blocks = std::min<uint64_t>(blocks_per_group, usable_blocks);
+    uint32_t inodes_per_group = 8192u;
+    uint64_t max_itbl_blocks = std::max<uint64_t>(4, grp0_max_blocks / 4);
+    uint32_t max_inodes_fit = static_cast<uint32_t>((max_itbl_blocks * block_size) / inode_size);
+    if (inodes_per_group > max_inodes_fit) {
+        inodes_per_group = (max_inodes_fit / 8u) * 8u;
+    }
+    if (inodes_per_group < 16u) {
+        return false;
+    }
 
-    // ext4 Superblock occupies 1024 bytes at absolute offset 1024 bytes (sectors 2 and 3 for 512B sectors)
+    uint32_t itbl_blocks = (inodes_per_group * inode_size) / block_size;
+    uint64_t gdt_bytes_64 = static_cast<uint64_t>(num_groups) * desc_size;
+    uint64_t gdt_blocks_64 = (gdt_bytes_64 + block_size - 1) / block_size;
+    if (gdt_blocks_64 == 0 || gdt_blocks_64 > 0xFFFFFFFFULL) {
+        return false;
+    }
+    uint32_t gdt_blocks = static_cast<uint32_t>(gdt_blocks_64);
+
+    while (num_groups > 1) {
+        uint32_t last = num_groups - 1;
+        uint64_t last_start = s_first_data_block + static_cast<uint64_t>(last) * blocks_per_group;
+        uint64_t last_blocks = total_blocks - last_start;
+        uint32_t last_overhead = groupHasSuperBackup(last) ? (1u + gdt_blocks) : 0u;
+        uint64_t last_needed = static_cast<uint64_t>(last_overhead) + 2u + itbl_blocks + 1u;
+        if (last_blocks >= last_needed) {
+            break;
+        }
+        total_blocks = last_start;
+        num_groups--;
+        gdt_blocks = static_cast<uint32_t>(
+            (static_cast<uint64_t>(num_groups) * desc_size + block_size - 1) / block_size
+        );
+    }
+
+    uint64_t grp0_blocks = std::min<uint64_t>(blocks_per_group, total_blocks - s_first_data_block);
+    uint64_t grp0_used = static_cast<uint64_t>(1u + gdt_blocks + 2u + itbl_blocks + 1u);
+    if (grp0_blocks <= grp0_used) {
+        return false;
+    }
+
+    const uint64_t total_inodes = static_cast<uint64_t>(num_groups) * inodes_per_group;
+    if (total_inodes <= 10 || total_inodes > 0xFFFFFFFFULL) {
+        return false;
+    }
+
+    // Unix epoch seconds (NOT raw nanoseconds/microseconds!)
+    auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+    ).count();
+    uint32_t format_time = static_cast<uint32_t>(now_sec > 0 ? now_sec : 0);
+
+    progress_fn(20.0f, "Computing Block Group Descriptors and free counts...");
+
+    std::vector<uint8_t> gdt_data(static_cast<size_t>(gdt_blocks) * block_size, 0);
+    uint64_t total_free_blocks = 0;
+
+    for (uint32_t g = 0; g < num_groups; ++g) {
+        uint8_t* desc = &gdt_data[static_cast<size_t>(g) * desc_size];
+        uint64_t grp_start_block = s_first_data_block + static_cast<uint64_t>(g) * blocks_per_group;
+        uint64_t grp_blocks = (g == num_groups - 1) ? (total_blocks - grp_start_block) : blocks_per_group;
+
+        uint32_t reserved_overhead = groupHasSuperBackup(g) ? (1u + gdt_blocks) : 0u;
+        uint64_t block_bitmap = grp_start_block + reserved_overhead;
+        uint64_t inode_bitmap = block_bitmap + 1u;
+        uint64_t inode_table = inode_bitmap + 1u;
+
+        uint64_t used_in_grp = static_cast<uint64_t>(reserved_overhead) + 2u + itbl_blocks + (g == 0 ? 1u : 0u);
+        if (used_in_grp > grp_blocks) {
+            return false;
+        }
+        uint32_t grp_free_blocks = static_cast<uint32_t>(grp_blocks - used_in_grp);
+        total_free_blocks += grp_free_blocks;
+
+        // Only reserved inodes 1..10 are allocated in Group 0 (no orphaned inode 11 lost+found)
+        uint32_t grp_free_inodes = (g == 0) ? (inodes_per_group - 10u) : inodes_per_group;
+
+        writeLe32(&desc[0], static_cast<uint32_t>(block_bitmap & 0xFFFFFFFFULL));
+        writeLe32(&desc[4], static_cast<uint32_t>(inode_bitmap & 0xFFFFFFFFULL));
+        writeLe32(&desc[8], static_cast<uint32_t>(inode_table & 0xFFFFFFFFULL));
+        writeLe16(&desc[12], static_cast<uint16_t>(grp_free_blocks & 0xFFFFu));
+        writeLe16(&desc[14], static_cast<uint16_t>(grp_free_inodes & 0xFFFFu));
+        writeLe16(&desc[16], (g == 0) ? 1u : 0u); // Only root directory exists
+        writeLe16(&desc[18], 0x0004u); // EXT4_BG_INODE_ZEROED (all inode tables are zeroed below)
+
+        writeLe32(&desc[32], static_cast<uint32_t>(block_bitmap >> 32));
+        writeLe32(&desc[36], static_cast<uint32_t>(inode_bitmap >> 32));
+        writeLe32(&desc[40], static_cast<uint32_t>(inode_table >> 32));
+        writeLe16(&desc[44], static_cast<uint16_t>((grp_free_blocks >> 16) & 0xFFFFu));
+        writeLe16(&desc[46], static_cast<uint16_t>((grp_free_inodes >> 16) & 0xFFFFu));
+    }
+
+    progress_fn(35.0f, "Constructing ext4 Superblock...");
+
     std::vector<uint8_t> sb_data(1024, 0);
+    uint64_t reserved_blocks = total_blocks / 20u;
 
-    *reinterpret_cast<uint32_t*>(&sb_data[0]) = static_cast<uint32_t>(total_inodes); // s_inodes_count
-    *reinterpret_cast<uint32_t*>(&sb_data[4]) = static_cast<uint32_t>(total_blocks); // s_blocks_count_lo
-    *reinterpret_cast<uint32_t*>(&sb_data[8]) = static_cast<uint32_t>(total_blocks / 20); // s_r_blocks_count_lo (5% reserved for superuser)
-    *reinterpret_cast<uint32_t*>(&sb_data[12]) = static_cast<uint32_t>(total_blocks - (num_groups * 200)); // s_free_blocks_count_lo
-    *reinterpret_cast<uint32_t*>(&sb_data[16]) = static_cast<uint32_t>(total_inodes - 11); // s_free_inodes_count
-    *reinterpret_cast<uint32_t*>(&sb_data[20]) = 0; // s_first_data_block (0 for 4KB blocks)
-    *reinterpret_cast<uint32_t*>(&sb_data[24]) = 2; // s_log_block_size (1024 << 2 = 4096)
-    *reinterpret_cast<uint32_t*>(&sb_data[28]) = 2; // s_log_cluster_size
-    *reinterpret_cast<uint32_t*>(&sb_data[32]) = blocks_per_group; // s_blocks_per_group
-    *reinterpret_cast<uint32_t*>(&sb_data[36]) = blocks_per_group; // s_clusters_per_group
-    *reinterpret_cast<uint32_t*>(&sb_data[40]) = inodes_per_group; // s_inodes_per_group
-    *reinterpret_cast<uint32_t*>(&sb_data[44]) = format_time; // s_mtime
-    *reinterpret_cast<uint32_t*>(&sb_data[48]) = format_time; // s_wtime
-    *reinterpret_cast<uint16_t*>(&sb_data[56]) = 0xEF53; // s_magic (EXT4 MAGIC SIGNATURE)
-    *reinterpret_cast<uint16_t*>(&sb_data[58]) = 1; // s_state (Cleanly unmounted)
-    *reinterpret_cast<uint16_t*>(&sb_data[60]) = 1; // s_errors (Continue on error)
-    *reinterpret_cast<uint32_t*>(&sb_data[64]) = format_time; // s_lastcheck
-    *reinterpret_cast<uint32_t*>(&sb_data[76]) = 0; // s_creator_os (Linux)
-    *reinterpret_cast<uint32_t*>(&sb_data[80]) = 1; // s_rev_level (Dynamic revision)
-    *reinterpret_cast<uint16_t*>(&sb_data[84]) = 11; // s_first_ino (Reserved inodes up to 11)
-    *reinterpret_cast<uint16_t*>(&sb_data[88]) = inode_size; // s_inode_size (256 bytes)
+    writeLe32(&sb_data[0], static_cast<uint32_t>(total_inodes));
+    writeLe32(&sb_data[4], static_cast<uint32_t>(total_blocks & 0xFFFFFFFFULL));
+    writeLe32(&sb_data[8], static_cast<uint32_t>(reserved_blocks & 0xFFFFFFFFULL));
+    writeLe32(&sb_data[12], static_cast<uint32_t>(total_free_blocks & 0xFFFFFFFFULL));
+    writeLe32(&sb_data[16], static_cast<uint32_t>(total_inodes - 10u));
+    writeLe32(&sb_data[20], s_first_data_block);
+    writeLe32(&sb_data[24], s_log_block_size);
+    writeLe32(&sb_data[28], s_log_block_size);
+    writeLe32(&sb_data[32], blocks_per_group);
+    writeLe32(&sb_data[36], blocks_per_group);
+    writeLe32(&sb_data[40], inodes_per_group);
+    writeLe32(&sb_data[44], format_time);
+    writeLe32(&sb_data[48], format_time);
+    writeLe16(&sb_data[56], 0xEF53u);
+    writeLe16(&sb_data[58], 1u); // EXT4_VALID_FS
+    writeLe16(&sb_data[60], 1u); // EXT4_ERRORS_CONTINUE
+    writeLe32(&sb_data[64], format_time);
+    writeLe32(&sb_data[76], 0u); // EXT4_OS_LINUX
+    writeLe32(&sb_data[80], 1u); // EXT4_DYNAMIC_REV
+    writeLe16(&sb_data[84], 11u); // s_first_ino
+    writeLe16(&sb_data[88], static_cast<uint16_t>(inode_size));
 
-    // s_feature_compat, incompat, ro_compat
-    uint32_t feat_compat = 0x20; // Ext_attr
-    uint32_t feat_incompat = 0x40 | 0x02 | 0x80; // Extents, Filetype, 64bit
-    uint32_t feat_ro_compat = 0x01 | 0x02 | 0x04; // Sparse_super, Large_file, BT_tree
+    // Correct ext4 superblock feature flags (no HAS_JOURNAL since no JBD2 journal inode is created):
+    // COMPAT:    EXT_ATTR (0x08)
+    // INCOMPAT:  FILETYPE (0x02) | EXTENTS (0x40) | 64BIT (0x80)
+    // RO_COMPAT: SPARSE_SUPER (0x01) | LARGE_FILE (0x02) | HUGE_FILE (0x08)
+    uint32_t feat_compat = 0x08u;
+    uint32_t feat_incompat = 0x02u | 0x40u | 0x80u;
+    uint32_t feat_ro_compat = 0x01u | 0x02u | 0x08u;
 
-    if (!params.disable_journal) {
-        feat_compat |= 0x04; // HAS_JOURNAL
-    }
+    writeLe32(&sb_data[92], feat_compat);
+    writeLe32(&sb_data[96], feat_incompat);
+    writeLe32(&sb_data[100], feat_ro_compat);
 
-    *reinterpret_cast<uint32_t*>(&sb_data[92]) = feat_compat;
-    *reinterpret_cast<uint32_t*>(&sb_data[96]) = feat_incompat;
-    *reinterpret_cast<uint32_t*>(&sb_data[100]) = feat_ro_compat;
+    generateUuidV4(&sb_data[104]);
 
-    // Generate random 16-byte UUID for filesystem identification
-    std::mt19937 rnd(format_time);
-    for (int u = 0; u < 16; ++u) {
-        sb_data[104 + u] = static_cast<uint8_t>(rnd() & 0xFF);
-    }
-
-    // Volume label at offset 120 (16 bytes maximum)
-    std::string label = params.volume_label;
-    if (label.empty()) label = "EXT4_USB";
+    std::string label = params.volume_label.empty() ? "EXT4_USB" : params.volume_label;
     if (label.length() > 16) label.resize(16);
     std::memcpy(&sb_data[120], label.data(), label.length());
 
-    // CRITICAL FIX: Explicitly set s_desc_size = 64 (offset 0xFE / 254) for INCOMPAT_64BIT support
-    const uint16_t desc_size = 64;
-    *reinterpret_cast<uint16_t*>(&sb_data[254]) = desc_size;
+    writeLe16(&sb_data[254], desc_size);
+    writeLe32(&sb_data[336], static_cast<uint32_t>(total_blocks >> 32));
+    writeLe32(&sb_data[340], static_cast<uint32_t>(reserved_blocks >> 32));
+    writeLe32(&sb_data[344], static_cast<uint32_t>(total_free_blocks >> 32));
 
-    progress_fn(40.0f, "Writing ext4 Superblock at Block 0 (offset 1024)...");
+    progress_fn(45.0f, "Writing ext4 Superblock and Group Descriptor Tables...");
 
-    // Write complete Block 0 (4096 bytes) containing ext4 Superblock at offset 1024
-    std::vector<uint8_t> block0(block_size, 0);
-    std::memcpy(&block0[1024], sb_data.data(), 1024);
-    if (!write_fn(params.start_lba, sectors_per_block, block0.data())) return false;
+    if (block_size == 1024) {
+        std::vector<uint8_t> boot_pad(1024, 0);
+        if (!write_fn(params.start_lba, sectors_per_block, boot_pad.data())) return false;
+        if (!write_fn(params.start_lba + sectors_per_block, sectors_per_block, sb_data.data())) return false;
+    } else {
+        std::vector<uint8_t> block0(block_size, 0);
+        std::memcpy(&block0[1024], sb_data.data(), 1024);
+        if (!write_fn(params.start_lba, sectors_per_block, block0.data())) return false;
+    }
 
-    progress_fn(60.0f, "Initializing Group Descriptor Table (GDT)...");
+    uint64_t gdt_lba = params.start_lba + (static_cast<uint64_t>(s_first_data_block + 1u) * sectors_per_block);
+    uint64_t gdt_sectors = static_cast<uint64_t>(gdt_blocks) * sectors_per_block;
+    if (!writeChunkedBuffer(write_fn, gdt_lba, gdt_data.data(), gdt_sectors, sector_size)) return false;
 
-    // In 64-bit ext4, each group descriptor is 64 bytes
-    const uint32_t gdt_blocks = (num_groups * desc_size + block_size - 1) / block_size;
-    const uint32_t itbl_blocks = (inodes_per_group * inode_size) / block_size; // 512 blocks for 4KB block size
-    std::vector<uint8_t> gdt_data(gdt_blocks * block_size, 0);
+    progress_fn(55.0f, "Writing Block Group bitmaps and zeroing inode tables...");
+
+    // Combined 2-block buffer for adjacent block_bitmap + inode_bitmap (cuts USB round-trips in half)
+    std::vector<uint8_t> combined_bitmaps(static_cast<size_t>(block_size) * 2, 0);
+    std::vector<uint8_t> backup_sb(block_size, 0);
 
     for (uint32_t g = 0; g < num_groups; ++g) {
-        uint8_t* desc = &gdt_data[g * desc_size];
-        uint64_t grp_start_block = static_cast<uint64_t>(g) * blocks_per_group;
+        uint64_t grp_start_block = s_first_data_block + static_cast<uint64_t>(g) * blocks_per_group;
+        uint64_t grp_blocks = (g == num_groups - 1) ? (total_blocks - grp_start_block) : blocks_per_group;
+        bool has_backup = groupHasSuperBackup(g);
+        uint32_t reserved_overhead = has_backup ? (1u + gdt_blocks) : 0u;
 
-        // In Group 0, reserve Block 0 (Superblock) + gdt_blocks (GDT)
-        uint32_t reserved_overhead = (g == 0) ? (1 + gdt_blocks) : 0;
-        uint32_t block_bitmap = grp_start_block + reserved_overhead;
-        uint32_t inode_bitmap = block_bitmap + 1;
-        uint32_t inode_table = inode_bitmap + 1;
+        if (g > 0 && has_backup) {
+            std::memset(backup_sb.data(), 0, block_size);
+            std::memcpy(backup_sb.data(), sb_data.data(), 1024);
+            writeLe16(&backup_sb[90], static_cast<uint16_t>(g));
+            uint64_t grp_sb_lba = params.start_lba + (grp_start_block * sectors_per_block);
+            if (!write_fn(grp_sb_lba, sectors_per_block, backup_sb.data())) return false;
+            if (!writeChunkedBuffer(write_fn, grp_sb_lba + sectors_per_block, gdt_data.data(), gdt_sectors, sector_size)) {
+                return false;
+            }
+        }
 
-        *reinterpret_cast<uint32_t*>(&desc[0]) = block_bitmap;
-        *reinterpret_cast<uint32_t*>(&desc[4]) = inode_bitmap;
-        *reinterpret_cast<uint32_t*>(&desc[8]) = inode_table;
-        *reinterpret_cast<uint16_t*>(&desc[12]) = static_cast<uint16_t>(blocks_per_group - (reserved_overhead + 2 + itbl_blocks));
-        *reinterpret_cast<uint16_t*>(&desc[14]) = static_cast<uint16_t>(inodes_per_group - 11);
-        *reinterpret_cast<uint16_t*>(&desc[16]) = (g == 0) ? 2 : 0; // Existing directories count
-        *reinterpret_cast<uint16_t*>(&desc[18]) = 0x0004; // Flags: EXT4_BG_INODE_ZEROED
+        std::memset(combined_bitmaps.data(), 0, combined_bitmaps.size());
+        uint8_t* block_bitmap_data = combined_bitmaps.data();
+        uint8_t* inode_bitmap_data = combined_bitmaps.data() + block_size;
+
+        uint64_t used_in_grp = static_cast<uint64_t>(reserved_overhead) + 2u + itbl_blocks + (g == 0 ? 1u : 0u);
+        for (uint64_t b = 0; b < used_in_grp; ++b) {
+            block_bitmap_data[b / 8] |= static_cast<uint8_t>(1u << (b % 8));
+        }
+        uint32_t total_bitmap_bits = block_size * 8u;
+        for (uint32_t b = static_cast<uint32_t>(grp_blocks); b < total_bitmap_bits; ++b) {
+            block_bitmap_data[b / 8] |= static_cast<uint8_t>(1u << (b % 8));
+        }
+
+        if (g == 0) {
+            inode_bitmap_data[0] = 0xFF; // Inodes 1..8
+            inode_bitmap_data[1] = 0x03; // Inodes 9..10
+        }
+        for (uint32_t i = inodes_per_group; i < total_bitmap_bits; ++i) {
+            inode_bitmap_data[i / 8] |= static_cast<uint8_t>(1u << (i % 8));
+        }
+
+        uint64_t bbm_lba = params.start_lba + ((grp_start_block + reserved_overhead) * sectors_per_block);
+        if (!write_fn(bbm_lba, sectors_per_block * 2u, combined_bitmaps.data())) return false;
+
+        // Always zero every group's inode table so Linux never reads stale garbage as live inodes
+        uint64_t itbl_start_block = grp_start_block + reserved_overhead + 2u;
+        uint32_t start_blk = (g == 0) ? 1u : 0u;
+        uint64_t zero_itbl_sectors = static_cast<uint64_t>(itbl_blocks - start_blk) * sectors_per_block;
+        uint64_t itbl_lba = params.start_lba + ((itbl_start_block + start_blk) * sectors_per_block);
+        if (!writeChunkedZeroes(write_fn, itbl_lba, zero_itbl_sectors, sector_size)) return false;
+
+        if (!params.quick_format && grp_blocks > used_in_grp) {
+            uint64_t data_start_lba = params.start_lba + ((grp_start_block + used_in_grp) * sectors_per_block);
+            uint64_t data_sectors = (grp_blocks - used_in_grp) * sectors_per_block;
+            if (!writeChunkedZeroes(write_fn, data_start_lba, data_sectors, sector_size)) return false;
+        }
     }
 
-    uint64_t gdt_lba = params.start_lba + sectors_per_block; // Block 1 (after Block 0)
-    uint32_t gdt_sectors = gdt_blocks * sectors_per_block;
-    if (!write_fn(gdt_lba, gdt_sectors, gdt_data.data())) return false;
+    progress_fn(88.0f, "Creating Root Directory Inode (Inode 2)...");
 
-    progress_fn(70.0f, "Writing Block and Inode allocation bitmaps...");
-
-    // Write Group 0 Block Bitmap and Inode Bitmap
-    uint32_t grp0_block_bitmap = 1 + gdt_blocks;
-    uint32_t grp0_inode_bitmap = grp0_block_bitmap + 1;
-    uint32_t group0_itbl_block = grp0_inode_bitmap + 1;
+    uint32_t grp0_reserved = 1u + gdt_blocks;
+    uint32_t group0_itbl_block = s_first_data_block + grp0_reserved + 2u;
     uint32_t root_data_block = group0_itbl_block + itbl_blocks;
 
-    uint32_t used_blocks_grp0 = root_data_block + 1;
-    std::vector<uint8_t> block_bitmap_data(block_size, 0);
-    for (uint32_t b = 0; b < used_blocks_grp0; ++b) {
-        block_bitmap_data[b / 8] |= static_cast<uint8_t>(1u << (b % 8));
-    }
-    uint64_t block_bitmap_lba = params.start_lba + (static_cast<uint64_t>(grp0_block_bitmap) * sectors_per_block);
-    if (!write_fn(block_bitmap_lba, sectors_per_block, block_bitmap_data.data())) return false;
-
-    std::vector<uint8_t> inode_bitmap_data(block_size, 0);
-    // Mark reserved inodes 1 to 11 as allocated
-    inode_bitmap_data[0] = 0xFF; // Inodes 1 to 8
-    inode_bitmap_data[1] = 0x07; // Inodes 9 to 11
-    uint64_t inode_bitmap_lba = params.start_lba + (static_cast<uint64_t>(grp0_inode_bitmap) * sectors_per_block);
-    if (!write_fn(inode_bitmap_lba, sectors_per_block, inode_bitmap_data.data())) return false;
-
-    progress_fn(80.0f, "Creating Root Directory Inode (Inode 2)...");
-
-    // Inode 2 (Root Directory):
-    // Located within Inode Table of Group 0
     std::vector<uint8_t> inode_table_block(block_size, 0);
-    uint8_t* root_inode = &inode_table_block[1 * inode_size]; // Inode 2 (index 1)
+    uint8_t* root_inode = &inode_table_block[1 * inode_size];
 
-    *reinterpret_cast<uint16_t*>(&root_inode[0]) = 0x41ED; // i_mode: Directory (0040000) with 0755 permissions
-    *reinterpret_cast<uint16_t*>(&root_inode[2]) = 0; // i_uid = 0 (root)
-    *reinterpret_cast<uint32_t*>(&root_inode[4]) = block_size; // i_size_lo = 4096
-    *reinterpret_cast<uint32_t*>(&root_inode[8]) = format_time; // i_atime
-    *reinterpret_cast<uint32_t*>(&root_inode[12]) = format_time; // i_ctime
-    *reinterpret_cast<uint32_t*>(&root_inode[16]) = format_time; // i_mtime
-    *reinterpret_cast<uint16_t*>(&root_inode[26]) = 2; // i_links_count = 2 ("." and "..")
-    *reinterpret_cast<uint32_t*>(&root_inode[28]) = sectors_per_block; // i_blocks_lo
-    *reinterpret_cast<uint32_t*>(&root_inode[32]) = 0x00080000; // i_flags: EXT4_EXTENTS_FL
+    writeLe16(&root_inode[0], 0x41EDu); // Directory 0755
+    writeLe16(&root_inode[2], 0u);
+    writeLe32(&root_inode[4], block_size);
+    writeLe32(&root_inode[8], format_time);
+    writeLe32(&root_inode[12], format_time);
+    writeLe32(&root_inode[16], format_time);
+    writeLe16(&root_inode[26], 2u);
+    // i_blocks_lo is ALWAYS measured in 512-byte units when EXT4_HUGE_FILE_FL is clear (even on 4Kn media)
+    writeLe32(&root_inode[28], block_size / 512u);
+    writeLe32(&root_inode[32], 0x00080000u); // EXT4_EXTENTS_FL
 
-    // Extents Tree Header (offset 40)
-    *reinterpret_cast<uint16_t*>(&root_inode[40]) = 0xF30A; // eh_magic
-    *reinterpret_cast<uint16_t*>(&root_inode[42]) = 1; // eh_entries = 1
-    *reinterpret_cast<uint16_t*>(&root_inode[44]) = 4; // eh_max = 4
-    *reinterpret_cast<uint16_t*>(&root_inode[46]) = 0; // eh_depth = 0 (leaf node)
+    writeLe16(&root_inode[40], 0xF30Au);
+    writeLe16(&root_inode[42], 1u);
+    writeLe16(&root_inode[44], 4u);
+    writeLe16(&root_inode[46], 0u);
 
-    // Extent 1: points to first data block following the Inode Table
-    *reinterpret_cast<uint32_t*>(&root_inode[52]) = 0; // ee_block = 0
-    *reinterpret_cast<uint16_t*>(&root_inode[56]) = 1; // ee_len = 1 block
-    *reinterpret_cast<uint16_t*>(&root_inode[58]) = 0; // ee_start_hi
-    *reinterpret_cast<uint32_t*>(&root_inode[60]) = root_data_block; // ee_start_lo
+    writeLe32(&root_inode[52], 0u);
+    writeLe16(&root_inode[56], 1u);
+    writeLe16(&root_inode[58], 0u);
+    writeLe32(&root_inode[60], root_data_block);
 
     uint64_t inode_table_lba = params.start_lba + (static_cast<uint64_t>(group0_itbl_block) * sectors_per_block);
     if (!write_fn(inode_table_lba, sectors_per_block, inode_table_block.data())) return false;
 
-    // Initialize Root Directory entries ("." and "..")
     std::vector<uint8_t> dir_block(block_size, 0);
-
-    // Entry 1: "." (Inode 2, rec_len 12)
-    *reinterpret_cast<uint32_t*>(&dir_block[0]) = 2; // Inode 2
-    *reinterpret_cast<uint16_t*>(&dir_block[4]) = 12; // rec_len
-    dir_block[6] = 1; // name_len
-    dir_block[7] = 2; // file_type (EXT4_FT_DIR)
+    writeLe32(&dir_block[0], 2u);
+    writeLe16(&dir_block[4], 12u);
+    dir_block[6] = 1;
+    dir_block[7] = 2;
     dir_block[8] = '.';
 
-    // Entry 2: ".." (Inode 2, rec_len block_size - 12)
-    *reinterpret_cast<uint32_t*>(&dir_block[12]) = 2; // Inode 2
-    *reinterpret_cast<uint16_t*>(&dir_block[16]) = static_cast<uint16_t>(block_size - 12);
-    dir_block[18] = 2; // name_len
-    dir_block[19] = 2; // file_type (EXT4_FT_DIR)
+    writeLe32(&dir_block[12], 2u);
+    writeLe16(&dir_block[16], static_cast<uint16_t>(block_size - 12u));
+    dir_block[18] = 2;
+    dir_block[19] = 2;
     dir_block[20] = '.';
     dir_block[21] = '.';
 

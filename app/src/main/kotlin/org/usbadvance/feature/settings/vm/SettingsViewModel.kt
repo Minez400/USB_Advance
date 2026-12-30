@@ -1,7 +1,6 @@
 package org.usbadvance.feature.settings.vm
 
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.flow.StateFlow
 import org.usbadvance.feature.settings.data.SettingsManager
 import org.usbadvance.feature.settings.model.AppSettings
@@ -18,14 +17,5 @@ class SettingsViewModel(private val settingsManager: SettingsManager) : ViewMode
 
     fun setStrictSafetyConfirmation(enabled: Boolean) = settingsManager.setStrictSafetyConfirmation(enabled)
 
-    fun setIoBlockSize(sizeBytes: Int) = settingsManager.setIoBlockSize(sizeBytes)
-
     fun setDeveloperMode(enabled: Boolean) = settingsManager.setDeveloperMode(enabled)
-
-    class Factory(private val settingsManager: SettingsManager) : ViewModelProvider.Factory {
-        @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return SettingsViewModel(settingsManager) as T
-        }
-    }
 }

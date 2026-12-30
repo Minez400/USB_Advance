@@ -20,9 +20,14 @@ interface IBlockDevice : Closeable {
     val totalSectors: Long
 
     /**
-     * Total physical media capacity in bytes (totalSectors * sectorSize).
+     * Total physical media capacity in bytes (overflow-safe).
      */
-    val capacityBytes: Long get() = totalSectors * sectorSize
+    val capacityBytes: Long
+        get() = if (sectorSize > 0 && totalSectors <= Long.MAX_VALUE / sectorSize.toLong()) {
+            totalSectors * sectorSize.toLong()
+        } else {
+            Long.MAX_VALUE
+        }
 
     /**
      * Reads [count] sectors starting from address [lba] into destination buffer [destination].

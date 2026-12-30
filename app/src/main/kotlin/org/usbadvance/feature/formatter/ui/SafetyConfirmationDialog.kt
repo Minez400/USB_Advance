@@ -1,7 +1,5 @@
 package org.usbadvance.feature.formatter.ui
 
-import org.usbadvance.R
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -13,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,6 +36,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.usbadvance.R
 import org.usbadvance.core.storage.api.IStorageDevice
 
 @Composable
@@ -51,9 +49,9 @@ fun SafetyConfirmationDialog(
     var confirmationInput by remember { mutableStateOf("") }
     val keyword = stringResource(R.string.safety_dialog_keyword)
     val isConfirmed = !requireStrictConfirmation ||
-            confirmationInput.trim().equals(keyword, ignoreCase = true) ||
-            confirmationInput.trim().equals("FORMAT", ignoreCase = true) ||
-            confirmationInput.trim().equals("FORMATAR", ignoreCase = true)
+        confirmationInput.trim().equals(keyword, ignoreCase = true) ||
+        confirmationInput.trim().equals("FORMAT", ignoreCase = true) ||
+        confirmationInput.trim().equals("FORMATAR", ignoreCase = true)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -94,7 +92,6 @@ fun SafetyConfirmationDialog(
                 )
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Drive information card
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

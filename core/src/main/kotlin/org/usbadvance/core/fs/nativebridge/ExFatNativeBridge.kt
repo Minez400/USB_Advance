@@ -22,7 +22,8 @@ interface ExFatDirectoryVisitor {
         firstCluster: Long,
         isReadOnly: Boolean,
         isHidden: Boolean,
-        isSystem: Boolean
+        isSystem: Boolean,
+        validDataLength: Long
     )
 }
 
@@ -36,14 +37,10 @@ interface ExFatContiguityVisitor {
 /**
  * JNI Bridge interfacing Kotlin VFS orchestration with the C++20 exFAT engine.
  */
-object ExFatNativeBridge {
+internal object ExFatNativeBridge {
 
     init {
-        try {
-            System.loadLibrary("fsnative")
-        } catch (e: UnsatisfiedLinkError) {
-            System.err.println("Warning: fsnative library not loaded: ${e.message}")
-        }
+        NativeLibraryLoader.ensureLoaded()
     }
 
     external fun nativeMount(
@@ -71,6 +68,7 @@ object ExFatNativeBridge {
         handle: Long,
         firstCluster: Long,
         fileSize: Long,
+        validDataLength: Long,
         noFatChain: Boolean,
         fileOffset: Long,
         destinationBuffer: ByteBuffer,

@@ -3,11 +3,7 @@
     <string name="app_name">USB Advance</string>
 
     <!-- Device List Screen -->
-    <string name="device_list_title">USB Advance</string>
     <string name="device_list_refresh">Refresh List</string>
-    <string name="device_list_settings">Settings</string>
-    <string name="device_list_root_badge">ROOT</string>
-    <string name="device_list_otg_badge">USB OTG</string>
     <string name="device_list_empty_icon">OTG Disconnected</string>
     <string name="device_list_empty_title">Waiting for USB / OTG Device</string>
     <string name="device_list_empty_desc">Connect your flash drive, external SSD, or card reader to the USB-C port via an OTG adapter.</string>
@@ -15,15 +11,19 @@
     <string name="device_list_low_level_scsi">Low-Level SCSI</string>
     <string name="device_list_controller_connected">USB Controller Connected</string>
     <string name="device_list_devices_detected">%1$d Device(s) Detected</string>
-    <string name="device_list_storage_devices">Storage Devices</string>
+    <string name="device_list_error_refresh">Error refreshing device list: %1$s</string>
+    <string name="device_list_error_permission">USB permission required to access and format device.</string>
+    <string name="device_status_connecting">Connecting…</string>
     <string name="bottom_nav_devices">Devices</string>
 
     <!-- Device Card & Visualizer -->
     <string name="device_card_usb_icon">USB Icon</string>
     <string name="device_card_locked">LOCKED</string>
     <string name="device_card_active">ACTIVE</string>
+    <string name="device_card_connecting">CONNECTING</string>
     <string name="device_card_sector">Sector: %1$dB</string>
     <string name="device_card_wp_active">WP Active</string>
+    <string name="device_card_open">Open</string>
     <string name="device_card_configure">Configure</string>
     <string name="visualizer_alignment_ok">1 MiB Alignment OK</string>
     <string name="visualizer_lba_0">LBA 0 (%1$s)</string>
@@ -32,7 +32,7 @@
     <string name="hub_title">Device Dashboard</string>
     <string name="hub_back">Back</string>
     <string name="hub_eject_button">Safely Eject</string>
-    <string name="hub_ejecting">Ejecting...</string>
+    <string name="hub_ejecting">Ejecting…</string>
     <string name="hub_eject_dialog_title">Safely Eject Device?</string>
     <string name="hub_eject_dialog_body">Make sure no writing or testing operation is in progress to prevent data corruption.</string>
     <string name="hub_eject_dialog_confirm">Eject Now</string>
@@ -41,6 +41,10 @@
     <string name="hub_eject_fail">Failed to eject device.</string>
     <string name="hub_category_storage">Storage &amp; Partitions</string>
     <string name="hub_category_diagnostics">Diagnostics &amp; Performance</string>
+    <string name="hub_tool_explorer_title">File Explorer</string>
+    <string name="hub_tool_explorer_desc">Browse folders, stream videos, and manage USB files</string>
+    <string name="hub_tool_retro_title">PS2 Retro Hub (OPL)</string>
+    <string name="hub_tool_retro_desc">ul.cfg catalog, USBUtil format, and ISO contiguity diagnostics</string>
     <string name="hub_tool_format_title">Format Drive</string>
     <string name="hub_tool_format_desc">Create new FAT32, exFAT, NTFS, ext4 or GPT/MBR filesystems</string>
     <string name="hub_tool_iso_title">Flash ISO / IMG Image</string>
@@ -50,10 +54,6 @@
     <string name="hub_tool_bench_title">Speed Benchmark</string>
     <string name="hub_tool_bench_desc">Measure real sequential read and write speeds in MB/s</string>
     <string name="hub_device_info">%1$s • %2$dB/sector</string>
-    <string name="device_list_error_refresh">Error refreshing device list: %1$s</string>
-    <string name="device_list_error_permission">USB permission required to access and format device.</string>
-    <string name="device_status_connecting">Connecting...</string>
-    <string name="device_card_connecting">CONNECTING</string>
 
     <!-- Tools Hub Screen -->
     <string name="tools_nav_title">Tools</string>
@@ -77,15 +77,16 @@
     <string name="diagnostic_block_size_label">I/O Buffer Block Size</string>
     <string name="diagnostic_seq_read">SEQUENTIAL READ</string>
     <string name="diagnostic_seq_write">SEQUENTIAL WRITE</string>
-    <string name="diagnostic_running_test">Running Test...</string>
+    <string name="diagnostic_running_test">Running Test…</string>
     <string name="diagnostic_start_benchmark">Start Speed Test</string>
     <string name="diagnostic_repeat_benchmark">Repeat Test</string>
+    <string name="diagnostic_cancel">Cancel Test</string>
     <string name="diagnostic_failed">Benchmark failed: %1$s</string>
-    <string name="diagnostic_reading">Testing sequential read...</string>
-    <string name="diagnostic_writing">Testing sequential write...</string>
-    <string name="diagnostic_restoring">Restoring original sectors (safe non-destructive)...</string>
+    <string name="diagnostic_reading">Testing sequential read…</string>
+    <string name="diagnostic_writing">Testing sequential write…</string>
+    <string name="diagnostic_restoring">Restoring original sectors (safe non-destructive)…</string>
     <string name="diagnostic_completed">Benchmark completed successfully!</string>
-    <string name="diagnostic_non_destructive_notice">100% Non-destructive: original sector data is backed up and safely restored.</string>
+    <string name="diagnostic_non_destructive_notice">Non-destructive: original sectors are backed up and restored. Do not disconnect the OTG cable during the write phase.</string>
 
     <!-- Fake Detector -->
     <string name="fake_detector_mode_label">Scan Mode</string>
@@ -97,9 +98,12 @@
     <string name="fake_detector_limit_label">Capacity Limit to Test</string>
     <string name="fake_detector_limit_all">Full Drive (100%)</string>
     <string name="fake_detector_limit_gb">%1$d GB</string>
-    <string name="fake_detector_warning_destructive">Notice: Full Drive Fill writes test patterns across sectors. Recommended for newly formatted or empty drives.</string>
-    <string name="fake_detector_writing_phase">Phase 1/2: Writing test patterns (%1$.1f / %2$.1f GB)...</string>
-    <string name="fake_detector_verifying_phase">Phase 2/2: Verifying data integrity (%1$.1f / %2$.1f GB)...</string>
+    <string name="fake_detector_warning_destructive">Destructive Test: Writes test patterns directly to raw sectors and erases existing files. Use only on empty or backed-up drives.</string>
+    <string name="fake_detector_warning_probe">Notice: Fast Probe writes and restores sampled boundary sectors, but counterfeit drives with address wrap-around can overwrite existing data. Back up your files first.</string>
+    <string name="fake_detector_confirm_title">Confirm Destructive Scan</string>
+    <string name="fake_detector_confirm_body">This test writes raw patterns directly to \"%1$s\" and can erase or corrupt existing files and partitions. Continue?</string>
+    <string name="fake_detector_confirm_action">Yes, Start Test</string>
+    <string name="fake_detector_cancel">Cancel Scan</string>
     <string name="fake_detector_start_full_verify">Start Full Fill &amp; Verify</string>
     <string name="fake_detector_start_probe">Start Fast Probe (~45s)</string>
     <string name="fake_detector_title">Fake Flash Drive Detector</string>
@@ -107,17 +111,16 @@
     <string name="fake_detector_ready">Ready to test</string>
     <string name="fake_detector_announced_capacity">Reported capacity: %1$s</string>
     <string name="fake_detector_how_it_works">How does the anti-counterfeit test work?</string>
-    <string name="fake_detector_explanation">Counterfeit flash drives have modified firmware reporting fake capacities (e.g. 2 TB) while looping over a small physical chip (16 GB), corrupting your files. This quick test verifies physical memory boundaries with cryptographic signatures.</string>
+    <string name="fake_detector_explanation">Counterfeit flash drives have modified firmware reporting fake capacities (e.g. 2 TB) while looping over a small physical chip (16 GB), corrupting your files. This test verifies physical memory boundaries with cryptographic signatures.</string>
     <string name="fake_detector_device_authentic">AUTHENTIC DEVICE</string>
     <string name="fake_detector_device_counterfeit">COUNTERFEIT ALERT</string>
     <string name="fake_detector_verified">Physical memory verified</string>
     <string name="fake_detector_tampered">Tampered capacity</string>
     <string name="fake_detector_checkpoints_tested">Boundaries tested: %1$d</string>
     <string name="fake_detector_checkpoints_failed">Failures: %1$d</string>
-    <string name="fake_detector_start_test">Start Quick Test (~45s)</string>
     <string name="fake_detector_repeat_test">Repeat Test</string>
     <string name="fake_detector_back_to_hub">Back to Dashboard</string>
-    <string name="fake_detector_details_authentic">100%% Authentic drive! All %1$d tested physical memory boundaries retain data with proven integrity (%2$.1f GB).</string>
+    <string name="fake_detector_details_authentic">Verified authentic across tested range! All %1$d tested boundaries retained data with proven integrity (%2$.1f GB verified).</string>
     <string name="fake_detector_details_counterfeit">ALERT: Counterfeit drive! Declared capacity: %1$.1f GB, but real physical flash memory is only ~%2$.1f GB. Files written past this boundary will be corrupted!</string>
     <string name="fake_detector_status_error">Error: %1$s</string>
 
@@ -131,9 +134,9 @@
     <string name="format_wizard_badge_modern">MODERN</string>
     <string name="format_wizard_fat32_desc">Maximum compatibility with any device. 4 GB file size limit.</string>
     <string name="format_wizard_badge_universal">UNIVERSAL</string>
-    <string name="format_wizard_ntfs_desc">Native Windows filesystem for giant files and high reliability with journaling.</string>
+    <string name="format_wizard_ntfs_desc">Native Windows filesystem for giant files and high reliability.</string>
     <string name="format_wizard_badge_windows">WINDOWS</string>
-    <string name="format_wizard_ext4_desc">Native Linux/Android system. POSIX permissions and data integrity.</string>
+    <string name="format_wizard_ext4_desc">Native Linux/Android system. POSIX permissions and flash-friendly layout.</string>
     <string name="format_wizard_badge_linux">LINUX</string>
     <string name="format_wizard_fat16_desc">For legacy electronics or older media under 2 GB.</string>
     <string name="format_wizard_badge_legacy">LEGACY</string>
@@ -144,15 +147,17 @@
     <string name="format_wizard_gpt_desc">UEFI &amp; Disks &gt; 2 TB</string>
     <string name="format_wizard_quick_format_title">Quick Format (Recommended)</string>
     <string name="format_wizard_quick_format_true_desc">Recreates metadata and boot sectors in seconds.</string>
-    <string name="format_wizard_quick_format_false_desc">Zeroes all sectors (Full Zero Wipe). Takes several minutes.</string>
+    <string name="format_wizard_quick_format_false_desc">Zeroes partition sectors (Full Zero Wipe). Takes several minutes.</string>
 
     <!-- Validation Errors & Warnings -->
+    <string name="validation_err_partition_too_small">Partition size is too small for this filesystem.</string>
     <string name="validation_err_partition_too_small_exfat">Partition size is too small for exFAT (minimum 10 MB required).</string>
     <string name="validation_err_partition_too_small_fat32">Partition size is too small for FAT32 (minimum 33 MB required).</string>
     <string name="validation_err_partition_too_small_ext4">Minimum partition size for ext4 is 32 MB.</string>
+    <string name="validation_err_invalid_cluster_size">Selected cluster size is not supported by this filesystem.</string>
     <string name="validation_err_label_too_long">Volume label exceeds the maximum length allowed for this filesystem.</string>
     <string name="validation_err_fat16_over_4gb">FAT16 supports a maximum partition capacity of 4 GB.</string>
-    <string name="validation_warn_fat32_over_2tb">FAT32 partitions larger than 2 TB may not be compatible with certain operating systems.</string>
+    <string name="validation_warn_fat32_over_2tb">FAT32 partitions larger than 2 TB are not supported by standard 32-bit sector fields.</string>
     <string name="validation_warn_ext4_compatibility">Ensure your destination device (computer, TV, media center) supports ext4 partitions.</string>
     <string name="validation_warn_small_cluster_fat32">A small cluster size on large volumes may degrade performance.</string>
     <string name="validation_err_device_write_protected">Device is write-protected (physical switch or read-only flag enabled).</string>
@@ -162,6 +167,7 @@
     <string name="format_error_provider_not_found">Filesystem provider not found.</string>
     <string name="iso_burn_written_summary">Wrote %1$s in %2$s (Average: %3$s). Drive is ready and bootable.</string>
     <string name="iso_burn_default_error">Unknown error writing blocks to flash drive.</string>
+    <string name="iso_unknown_size_error">Could not determine the selected image size. Pick a local file from device storage.</string>
     <string name="progress_preparing">Preparing format…</string>
 
     <!-- Safety Confirmation Dialog -->
@@ -208,7 +214,7 @@
     <string name="iso_success_title">Flash Drive Successfully Created!</string>
     <string name="iso_failure_title">Flashing Failed</string>
     <string name="iso_start_burn">Flash Image to Drive</string>
-    <string name="iso_burning">Flashing Image...</string>
+    <string name="iso_burning">Flashing Image…</string>
     <string name="iso_cancel">Cancel</string>
     <string name="iso_confirm_title">Confirm Image Flashing</string>
     <string name="iso_confirm_message">Are you sure you want to flash the image \"%1$s\" to \"%2$s\"?\n\nAll existing data and partitions will be irreversibly erased.</string>
@@ -217,17 +223,14 @@
     <string name="iso_cancelled_by_user">Operation cancelled by user.</string>
 
     <!-- Foreground Service -->
-    <string name="service_formatting">Formatting...</string>
-    <string name="service_init">Initializing disk service...</string>
-    <string name="service_formatting_device">Formatting %1$s...</string>
+    <string name="service_formatting_device">Formatting %1$s…</string>
+    <string name="service_operation_device">Disk operation on %1$s…</string>
     <string name="service_in_progress">Write operation in progress</string>
-    <string name="service_progress">Formatting: %1$d%%</string>
-    <string name="service_channel_name">USB Formatting</string>
-    <string name="service_channel_desc">OTG drive formatting and flashing notifications</string>
+    <string name="service_channel_name">USB Disk Operations</string>
+    <string name="service_channel_desc">OTG drive formatting, flashing, and diagnostics notifications</string>
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
-    <string name="settings_navigate_back">Back</string>
     <string name="settings_section_general">Language &amp; Interface</string>
     <string name="settings_language_label">App Language</string>
     <string name="settings_lang_system">System Default</string>
@@ -246,9 +249,9 @@
     <string name="settings_strict_safety_desc">Requires typing confirmation keyword before wiping</string>
     <string name="settings_section_developer">Developer Options</string>
     <string name="settings_developer_mode_label">Developer Mode</string>
-    <string name="settings_developer_mode_desc">Enable real-time FPS, RAM, CPU &amp; GPU performance overlay</string>
+    <string name="settings_developer_mode_desc">Enable real-time FPS, RAM &amp; thread performance overlay</string>
     <string name="settings_section_about">About USB Advance</string>
-    <string name="settings_app_version">Version 1.1.0</string>
+    <string name="settings_app_version">Version %1$s</string>
     <string name="settings_engine_status">Engine: OTG Direct SCSI (Rootless) / Root Direct Block</string>
     <string name="settings_app_description">Next-generation Android storage toolkit for partitioning, formatting, testing, and flashing USB drives.</string>
 </resources>

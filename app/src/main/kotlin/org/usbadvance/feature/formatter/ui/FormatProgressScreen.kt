@@ -1,7 +1,6 @@
 package org.usbadvance.feature.formatter.ui
 
-import org.usbadvance.R
-
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -28,7 +27,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,9 +42,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.usbadvance.R
 import org.usbadvance.core.storage.model.FormatResult
 import org.usbadvance.feature.formatter.vm.FormatterStep
 import org.usbadvance.feature.formatter.vm.FormatterUiState
+import java.util.Locale
 
 @Composable
 fun FormatProgressScreen(
@@ -54,20 +54,24 @@ fun FormatProgressScreen(
     onFinish: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    BackHandler(enabled = state.step is FormatterStep.Executing) {
+        // Block back navigation while actively writing filesystem metadata to USB
+    }
+
     val glowBrush = remember {
         Brush.radialGradient(
             listOf(Color(0xFF00E5FF).copy(alpha = 0.1f), Color.Transparent)
         )
     }
     val animatedProgress by animateFloatAsState(
-        targetValue = state.progress.percentage / 100.0f,
+        targetValue = (state.progress.percentage / 100.0f).coerceIn(0f, 1f),
         animationSpec = tween(150),
         label = "ProgressAnim"
     )
 
     Scaffold(
-        containerColor = Color(0xFF0B0F19),
-        modifier = modifier
+        modifier = modifier,
+        containerColor = Color(0xFF0B0F19)
     ) { padding ->
         Column(
             modifier = Modifier
@@ -79,7 +83,6 @@ fun FormatProgressScreen(
         ) {
             when (val step = state.step) {
                 is FormatterStep.Executing -> {
-                    // Header and Warning Banner
                     Text(
                         text = stringResource(R.string.progress_title),
                         fontSize = 22.sp,
@@ -111,12 +114,10 @@ fun FormatProgressScreen(
 
                     Spacer(modifier = Modifier.height(36.dp))
 
-                    // Digital Circular Tachometer
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier.size(190.dp)
                     ) {
-                        // Background radial glow halo
                         Box(
                             modifier = Modifier
                                 .size(170.dp)
@@ -124,22 +125,12 @@ fun FormatProgressScreen(
                                 .background(glowBrush)
                         )
 
-                        // Static background track
-                        CircularProgressIndicator(
-                            progress = { 1f },
-                            modifier = Modifier.size(160.dp),
-                            color = Color(0xFF1E293B),
-                            strokeWidth = 10.dp,
-                            trackColor = Color.Transparent
-                        )
-
-                        // Progress indicator with Cyber Cyan stroke
                         CircularProgressIndicator(
                             progress = { animatedProgress },
                             modifier = Modifier.size(160.dp),
                             color = Color(0xFF00E5FF),
                             strokeWidth = 10.dp,
-                            trackColor = Color.Transparent
+                            trackColor = Color(0xFF1E293B)
                         )
 
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -161,7 +152,6 @@ fun FormatProgressScreen(
 
                     Spacer(modifier = Modifier.height(24.dp))
 
-                    // Current Stage Typography
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
@@ -169,7 +159,11 @@ fun FormatProgressScreen(
                             .padding(horizontal = 24.dp)
                     ) {
                         val rawDesc = state.progress.stageDescription
-                        val desc = if (rawDesc.isBlank() || rawDesc.equals("Ready", ignoreCase = true) || rawDesc.equals("Pronto", ignoreCase = true)) {
+                        val desc = if (
+                            rawDesc.isBlank() ||
+                            rawDesc.equals("Ready", ignoreCase = true) ||
+                            rawDesc.equals("Pronto", ignoreCase = true)
+                        ) {
                             stringResource(R.string.progress_preparing)
                         } else {
                             rawDesc
@@ -182,7 +176,6 @@ fun FormatProgressScreen(
                             textAlign = TextAlign.Center
                         )
 
-                        // Live Real-Time Speed Tachometer (MB/s)
                         if (state.progress.currentSpeedBytesPerSec > 0) {
                             Spacer(modifier = Modifier.height(14.dp))
                             val speedMb = state.progress.currentSpeedBytesPerSec / (1024.0 * 1024.0)
@@ -202,7 +195,7 @@ fun FormatProgressScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = String.format("%.1f MB/s", speedMb),
+                                    text = String.format(Locale.US, "%.1f MB/s", speedMb),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF00E676)
@@ -248,7 +241,6 @@ fun FormatProgressScreen(
 
                             Spacer(modifier = Modifier.height(24.dp))
 
-                            // Operation Technical Summary
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -261,7 +253,10 @@ fun FormatProgressScreen(
                                     SummaryRow(stringResource(R.string.progress_fs_label), res.filesystem.displayName)
                                     SummaryRow(stringResource(R.string.progress_pt_label), res.partitionTable.displayName)
                                     SummaryRow(stringResource(R.string.progress_label_label), res.volumeLabel)
-                                    SummaryRow(stringResource(R.string.progress_time_label), stringResource(R.string.progress_seconds, res.totalTimeMs / 1000.0))
+                                    SummaryRow(
+                                        stringResource(R.string.progress_time_label),
+                                        stringResource(R.string.progress_seconds, res.totalTimeMs / 1000.0)
+                                    )
                                     SummaryRow(stringResource(R.string.progress_alignment_label), "1 MiB (LBA 2048) OK")
                                 }
                             }

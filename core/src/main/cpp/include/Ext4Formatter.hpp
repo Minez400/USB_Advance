@@ -1,6 +1,7 @@
 #pragma once
 
 #include "NativeBlockIo.hpp"
+#include <cstdint>
 
 namespace usbadvance {
 
@@ -13,7 +14,7 @@ public:
     );
 
 private:
-    static uint32_t calculateOptimalBlockSize(uint64_t capacity_bytes);
+    static uint32_t calculateOptimalBlockSize(uint64_t capacity_bytes, uint32_t sector_size);
 };
 
 } // namespace usbadvance

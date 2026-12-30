@@ -34,11 +34,12 @@ data class GptPartitionEntry(
             buffer.putLong(endingLba)
             buffer.putLong(attributes)
 
-            // Write partition label in UTF-16LE (maximum 36 characters = 72 bytes)
-            val charArray = name.toCharArray()
+            // Write partition label in UTF-16LE (max 35 chars + NUL = 36 UTF-16 units without splitting surrogates)
+            val maxChars = minOf(name.length, 35)
+            val safeLen = if (maxChars > 0 && Character.isHighSurrogate(name[maxChars - 1])) maxChars - 1 else maxChars
             for (i in 0 until 36) {
-                if (i < charArray.size) {
-                    buffer.putChar(charArray[i])
+                if (i < safeLen) {
+                    buffer.putChar(name[i])
                 } else {
                     buffer.putShort(0.toShort())
                 }
@@ -90,7 +91,7 @@ data class GptPartitionEntry(
             }
         }
 
-        private fun writeUuid(buffer: ByteBuffer, uuid: UUID) {
+        internal fun writeUuid(buffer: ByteBuffer, uuid: UUID) {
             // In UEFI GPT, the first three fields of the GUID are little-endian (mixed-endian UUID)
             val mostSig = uuid.mostSignificantBits
             val timeLow = (mostSig ushr 32).toInt()

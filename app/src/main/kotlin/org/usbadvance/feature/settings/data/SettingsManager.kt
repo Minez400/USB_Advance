@@ -7,11 +7,11 @@ import androidx.core.os.LocaleListCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.usbadvance.feature.settings.model.AppSettings
 
 /**
- * High-performance, lightweight preferences manager for USB Advance.
- * Utilizes SharedPreferences backed by a reactive StateFlow.
+ * Lightweight SharedPreferences-backed settings store exposed via reactive [StateFlow].
  */
 class SettingsManager(context: Context) {
 
@@ -23,11 +23,15 @@ class SettingsManager(context: Context) {
 
     private fun loadSettings(): AppSettings {
         val appLocales = AppCompatDelegate.getApplicationLocales()
-        val savedLang = prefs.getString(KEY_LANGUAGE, null)
-        val languageTag = savedLang ?: if (!appLocales.isEmpty) {
+        val systemAppTag = if (!appLocales.isEmpty) {
             appLocales.toLanguageTags().split(",").firstOrNull()?.take(2) ?: ""
         } else {
             ""
+        }
+        val languageTag = if (!appLocales.isEmpty) {
+            systemAppTag
+        } else {
+            prefs.getString(KEY_LANGUAGE, "") ?: ""
         }
 
         val savedBlockSize = if (prefs.contains(KEY_IO_BLOCK_SIZE)) {
@@ -50,7 +54,7 @@ class SettingsManager(context: Context) {
 
     fun setLanguage(tag: String) {
         prefs.edit().putString(KEY_LANGUAGE, tag).apply()
-        _settings.value = _settings.value.copy(languageTag = tag)
+        _settings.update { it.copy(languageTag = tag) }
 
         val locales = if (tag.isEmpty()) {
             LocaleListCompat.getEmptyLocaleList()
@@ -62,27 +66,22 @@ class SettingsManager(context: Context) {
 
     fun setDefaultFileSystem(fs: String) {
         prefs.edit().putString(KEY_DEFAULT_FS, fs).apply()
-        _settings.value = _settings.value.copy(defaultFileSystem = fs)
+        _settings.update { it.copy(defaultFileSystem = fs) }
     }
 
     fun setDefaultQuickFormat(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_QUICK_FORMAT, enabled).apply()
-        _settings.value = _settings.value.copy(defaultQuickFormat = enabled)
+        _settings.update { it.copy(defaultQuickFormat = enabled) }
     }
 
     fun setStrictSafetyConfirmation(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_STRICT_SAFETY, enabled).apply()
-        _settings.value = _settings.value.copy(strictSafetyConfirmation = enabled)
-    }
-
-    fun setIoBlockSize(sizeBytes: Int) {
-        prefs.edit().putInt(KEY_IO_BLOCK_SIZE, sizeBytes).apply()
-        _settings.value = _settings.value.copy(ioBlockSizeBytes = sizeBytes)
+        _settings.update { it.copy(strictSafetyConfirmation = enabled) }
     }
 
     fun setDeveloperMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DEVELOPER_MODE, enabled).apply()
-        _settings.value = _settings.value.copy(developerMode = enabled)
+        _settings.update { it.copy(developerMode = enabled) }
     }
 
     companion object {

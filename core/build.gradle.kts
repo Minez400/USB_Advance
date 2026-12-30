@@ -15,7 +15,7 @@ android {
 
         externalNativeBuild {
             cmake {
-                cppFlags("-std=c++20", "-O3", "-Wall", "-fexceptions", "-frtti")
+                cppFlags("-std=c++20", "-Wall", "-Wextra", "-fexceptions", "-frtti")
                 arguments("-DANDROID_STL=c++_shared")
             }
         }
@@ -28,7 +28,6 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 

@@ -8,6 +8,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(
     fsnative
     SHARED
+    src/UnicodeTables.cpp
+    src/NtfsTables.cpp
     src/FatFormatter.cpp
     src/ExFatFormatter.cpp
     src/Ext4Formatter.cpp
@@ -23,6 +25,15 @@ target_include_directories(
     include
 )
 
+target_compile_options(
+    fsnative
+    PRIVATE
+    -Wall
+    -Wextra
+    -fvisibility=hidden
+    $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O3>
+)
+
 find_library(log-lib log)
 
 target_link_libraries(
@@ -31,7 +42,7 @@ target_link_libraries(
     ${log-lib}
 )
 
-# Requisito estrito para Android 15 e 16+: Alinhamento de memória para páginas de 16 KB
+# Android 15 and 16+ requirement: 16 KB ELF page alignment
 target_link_options(
     fsnative
     PRIVATE

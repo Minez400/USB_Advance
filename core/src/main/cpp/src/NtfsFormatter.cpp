@@ -1,297 +1,69 @@
 #include "NtfsFormatter.hpp"
-#include <cstring>
-#include <chrono>
-#include <random>
+#include "CommonBinaryIo.hpp"
+#include "NtfsTables.hpp"
+#include "UnicodeTables.hpp"
 #include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <string>
 #include <vector>
 
 namespace usbadvance {
 
-// Canonical NTFS 3.1 attribute definition array (2560 bytes)
-static const uint8_t ATTRDEF_NTFS3X[2560] = {
-    0x24, 0x00, 0x53, 0x00, 0x54, 0x00, 0x41, 0x00, 0x4E, 0x00, 0x44, 0x00, 0x41, 0x00, 0x52, 0x00,
-    0x44, 0x00, 0x5F, 0x00, 0x49, 0x00, 0x4E, 0x00, 0x46, 0x00, 0x4F, 0x00, 0x52, 0x00, 0x4D, 0x00,
-    0x41, 0x00, 0x54, 0x00, 0x49, 0x00, 0x4F, 0x00, 0x4E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
-    0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x24, 0x00, 0x41, 0x00, 0x54, 0x00, 0x54, 0x00, 0x52, 0x00, 0x49, 0x00, 0x42, 0x00, 0x55, 0x00,
-    0x54, 0x00, 0x45, 0x00, 0x5F, 0x00, 0x4C, 0x00, 0x49, 0x00, 0x53, 0x00, 0x54, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    0x24, 0x00, 0x46, 0x00, 0x49, 0x00, 0x4C, 0x00, 0x45, 0x00, 0x5F, 0x00, 0x4E, 0x00, 0x41, 0x00,
-    0x4D, 0x00, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00,
-    0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x42, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x24, 0x00, 0x4F, 0x00, 0x42, 0x00, 0x4A, 0x00, 0x45, 0x00, 0x43, 0x00, 0x54, 0x00, 0x5F, 0x00,
-    0x49, 0x00, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x24, 0x00, 0x53, 0x00, 0x45, 0x00, 0x43, 0x00, 0x55, 0x00, 0x52, 0x00, 0x49, 0x00, 0x54, 0x00,
-    0x59, 0x00, 0x5F, 0x00, 0x44, 0x00, 0x45, 0x00, 0x53, 0x00, 0x43, 0x00, 0x52, 0x00, 0x49, 0x00,
-    0x50, 0x00, 0x54, 0x00, 0x4F, 0x00, 0x52, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    0x24, 0x00, 0x56, 0x00, 0x4F, 0x00, 0x4C, 0x00, 0x55, 0x00, 0x4D, 0x00, 0x45, 0x00, 0x5F, 0x00,
-    0x4E, 0x00, 0x41, 0x00, 0x4D, 0x00, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
-    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x24, 0x00, 0x56, 0x00, 0x4F, 0x00, 0x4C, 0x00, 0x55, 0x00, 0x4D, 0x00, 0x45, 0x00, 0x5F, 0x00,
-    0x49, 0x00, 0x4E, 0x00, 0x46, 0x00, 0x4F, 0x00, 0x52, 0x00, 0x4D, 0x00, 0x41, 0x00, 0x54, 0x00,
-    0x49, 0x00, 0x4F, 0x00, 0x4E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x70, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
-    0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x24, 0x00, 0x44, 0x00, 0x41, 0x00, 0x54, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    0x24, 0x00, 0x49, 0x00, 0x4E, 0x00, 0x44, 0x00, 0x45, 0x00, 0x58, 0x00, 0x5F, 0x00, 0x52, 0x00,
-    0x4F, 0x00, 0x4F, 0x00, 0x54, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    0x24, 0x00, 0x49, 0x00, 0x4E, 0x00, 0x44, 0x00, 0x45, 0x00, 0x58, 0x00, 0x5F, 0x00, 0x41, 0x00,
-    0x4C, 0x00, 0x4C, 0x00, 0x4F, 0x00, 0x43, 0x00, 0x41, 0x00, 0x54, 0x00, 0x49, 0x00, 0x4F, 0x00,
-    0x4E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    0x24, 0x00, 0x42, 0x00, 0x49, 0x00, 0x54, 0x00, 0x4D, 0x00, 0x41, 0x00, 0x50, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0xB0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-};
+namespace {
 
-// Builds canonical 128 KB UpCase table for NTFS 3.1
-static void buildUpcaseTable(uint16_t* uc) {
-    for (uint32_t i = 0; i < 65536; ++i) {
-        uc[i] = static_cast<uint16_t>(i);
-    }
-
-    static const struct { uint16_t start; uint16_t end; int16_t add; } UC_RUNS[] = {
-        {0x0061, 0x007B,  -32}, {0x0451, 0x045D, -80}, {0x1F70, 0x1F72,  74},
-        {0x00E0, 0x00F7,  -32}, {0x045E, 0x0460, -80}, {0x1F72, 0x1F76,  86},
-        {0x00F8, 0x00FF,  -32}, {0x0561, 0x0587, -48}, {0x1F76, 0x1F78, 100},
-        {0x0256, 0x0258, -205}, {0x1F00, 0x1F08,   8}, {0x1F78, 0x1F7A, 128},
-        {0x028A, 0x028C, -217}, {0x1F10, 0x1F16,   8}, {0x1F7A, 0x1F7C, 112},
-        {0x03AC, 0x03AD,  -38}, {0x1F20, 0x1F28,   8}, {0x1F7C, 0x1F7E, 126},
-        {0x03AD, 0x03B0,  -37}, {0x1F30, 0x1F38,   8}, {0x1FB0, 0x1FB2,   8},
-        {0x03B1, 0x03C2,  -32}, {0x1F40, 0x1F46,   8}, {0x1FD0, 0x1FD2,   8},
-        {0x03C2, 0x03C3,  -31}, {0x1F51, 0x1F52,   8}, {0x1FE0, 0x1FE2,   8},
-        {0x03C3, 0x03CC,  -32}, {0x1F53, 0x1F54,   8}, {0x1FE5, 0x1FE6,   7},
-        {0x03CC, 0x03CD,  -64}, {0x1F55, 0x1F56,   8}, {0x2170, 0x2180, -16},
-        {0x03CD, 0x03CF,  -63}, {0x1F57, 0x1F58,   8}, {0x24D0, 0x24EA, -26},
-        {0x0430, 0x0450,  -32}, {0x1F60, 0x1F68,   8}, {0xFF41, 0xFF5B, -32}
-    };
-    for (const auto& r : UC_RUNS) {
-        for (uint16_t i = r.start; i < r.end; ++i) {
-            uc[i] = static_cast<uint16_t>(i + r.add);
-        }
-    }
-
-    static const struct { uint16_t start; uint16_t end; } UC_DUPS[] = {
-        {0x0100, 0x012F}, {0x01A0, 0x01A6}, {0x03E2, 0x03EF}, {0x04CB, 0x04CC},
-        {0x0132, 0x0137}, {0x01B3, 0x01B7}, {0x0460, 0x0481}, {0x04D0, 0x04EB},
-        {0x0139, 0x0149}, {0x01CD, 0x01DD}, {0x0490, 0x04BF}, {0x04EE, 0x04F5},
-        {0x014A, 0x0178}, {0x01DE, 0x01EF}, {0x04BF, 0x04BF}, {0x04F8, 0x04F9},
-        {0x0179, 0x017E}, {0x01F4, 0x01F5}, {0x04C1, 0x04C4}, {0x1E00, 0x1E95},
-        {0x018B, 0x018B}, {0x01FA, 0x0218}, {0x04C7, 0x04C8}, {0x1EA0, 0x1EF9}
-    };
-    for (const auto& d : UC_DUPS) {
-        for (uint16_t i = d.start; i < d.end; i += 2) {
-            uc[i + 1] = i;
-        }
-    }
-
-    static const struct { uint16_t off; uint16_t val; } UC_BYTES[] = {
-        {0x00FF, 0x0178}, {0x01AD, 0x01AC}, {0x01F3, 0x01F1}, {0x0269, 0x0196},
-        {0x0183, 0x0182}, {0x01B0, 0x01AF}, {0x0253, 0x0181}, {0x026F, 0x019C},
-        {0x0185, 0x0184}, {0x01B9, 0x01B8}, {0x0254, 0x0186}, {0x0272, 0x019D},
-        {0x0188, 0x0187}, {0x01BD, 0x01BC}, {0x0259, 0x018F}, {0x0275, 0x019F},
-        {0x018C, 0x018B}, {0x01C6, 0x01C4}, {0x025B, 0x0190}, {0x0283, 0x01A9},
-        {0x0192, 0x0191}, {0x01C9, 0x01C7}, {0x0260, 0x0193}, {0x0288, 0x01AE},
-        {0x0199, 0x0198}, {0x01CC, 0x01CA}, {0x0263, 0x0194}, {0x0292, 0x01B7},
-        {0x01A8, 0x01A7}, {0x01DD, 0x018E}, {0x0268, 0x0197}
-    };
-    for (const auto& b : UC_BYTES) {
-        uc[b.off] = b.val;
-    }
-
-    static const struct { uint16_t first; uint16_t last; int16_t diff; uint8_t step; } NEW_UPPER[] = {
-        { 0x37b, 0x37d, 0x82, 1 }, { 0x1f80, 0x1f87, 0x8, 1 }, { 0x1f90, 0x1f97, 0x8, 1 },
-        { 0x1fa0, 0x1fa7, 0x8, 1 }, { 0x2c30, 0x2c5e, -0x30, 1 }, { 0x2d00, 0x2d25, -0x1c60, 1 },
-        { 0x2c68, 0x2c6c, -0x1, 2 }, { 0x219, 0x21f, -0x1, 2 }, { 0x223, 0x233, -0x1, 2 },
-        { 0x247, 0x24f, -0x1, 2 }, { 0x3d9, 0x3e1, -0x1, 2 }, { 0x48b, 0x48f, -0x1, 2 },
-        { 0x4fb, 0x513, -0x1, 2 }, { 0x2c81, 0x2ce3, -0x1, 2 }, { 0x3f8, 0x3fb, -0x1, 3 },
-        { 0x4c6, 0x4ce, -0x1, 4 }, { 0x23c, 0x242, -0x1, 6 }, { 0x4ed, 0x4f7, -0x1, 10 },
-        { 0x450, 0x45d, -0x50, 13 }, { 0x2c61, 0x2c76, -0x1, 21 }, { 0x1fcc, 0x1ffc, -0x9, 48 },
-        { 0x180, 0x180, 0xc3, 1 }, { 0x195, 0x195, 0x61, 1 }, { 0x19a, 0x19a, 0xa3, 1 },
-        { 0x19e, 0x19e, 0x82, 1 }, { 0x1bf, 0x1bf, 0x38, 1 }, { 0x1f9, 0x1f9, -0x1, 1 },
-        { 0x23a, 0x23a, 0x2a2b, 1 }, { 0x23e, 0x23e, 0x2a28, 1 }, { 0x26b, 0x26b, 0x29f7, 1 },
-        { 0x27d, 0x27d, 0x29e7, 1 }, { 0x280, 0x280, -0xda, 1 }, { 0x289, 0x289, -0x45, 1 },
-        { 0x28c, 0x28c, -0x47, 1 }, { 0x3f2, 0x3f2, 0x7, 1 }, { 0x4cf, 0x4cf, -0xf, 1 },
-        { 0x1d7d, 0x1d7d, 0xee6, 1 }, { 0x1fb3, 0x1fb3, 0x9, 1 }, { 0x214e, 0x214e, -0x1c, 1 },
-        { 0x2184, 0x2184, -0x1, 1 }, { 0x23a, 0x23e,  0x0, 4 }, { 0x250, 0x250,  0x2a1f, 2 },
-        { 0x251, 0x251,  0x2a1c, 2 }, { 0x271, 0x271,  0x29fd, 2 }, { 0x371, 0x373, -0x1, 2 },
-        { 0x377, 0x377, -0x1, 2 }, { 0x3c2, 0x3c2,  0x0, 2 }, { 0x3d7, 0x3d7, -0x8, 2 },
-        { 0x515, 0x523, -0x1, 2 }, { 0x1efb, 0x1eff, -0x1, 2 }, { 0x1fc3, 0x1ff3,  0x9, 48 },
-        { 0x1fcc, 0x1ffc,  0x0, 48 }, { 0xa641, 0xa65f, -0x1, 2 }, { 0xa663, 0xa66d, -0x1, 2 },
-        { 0xa681, 0xa697, -0x1, 2 }, { 0xa723, 0xa72f, -0x1, 2 }, { 0xa733, 0xa76f, -0x1, 2 },
-        { 0xa77a, 0xa77c, -0x1, 2 }, { 0xa77f, 0xa787, -0x1, 2 }, { 0xa78c, 0xa78c, -0x1, 2 }
-    };
-    for (const auto& u : NEW_UPPER) {
-        for (uint32_t i = u.first; i <= u.last; i += u.step) {
-            uc[i] = static_cast<uint16_t>(i + u.diff);
-        }
-    }
-}
-
-uint32_t NtfsFormatter::calculateOptimalClusterSize(uint64_t /* capacity_bytes */) {
-    return 4096; // Standard 4 KB cluster size
-}
-
-uint64_t NtfsFormatter::generateVolumeSerial() {
-    auto now = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-    std::mt19937_64 rng(static_cast<uint64_t>(now));
-    return rng();
-}
-
-void NtfsFormatter::applyUsaFixup(uint8_t* record, uint16_t usa_offset, uint16_t usa_count, uint16_t seq_num) {
-    uint16_t* usa = reinterpret_cast<uint16_t*>(record + usa_offset);
-    usa[0] = seq_num;
-
-    // Sector 1 end (bytes 510-511)
-    uint16_t* sec1_end = reinterpret_cast<uint16_t*>(record + 510);
-    usa[1] = *sec1_end;
-    *sec1_end = seq_num;
-
-    // Sector 2 end (bytes 1022-1023)
-    if (usa_count >= 3) {
-        uint16_t* sec2_end = reinterpret_cast<uint16_t*>(record + 1022);
-        usa[2] = *sec2_end;
-        *sec2_end = seq_num;
-    }
-}
-
-static std::vector<uint8_t> toUtf16Le(const std::string& str) {
-    std::vector<uint8_t> out;
-    out.reserve(str.size() * 2);
-    for (char c : str) {
-        out.push_back(static_cast<uint8_t>(c));
-        out.push_back(0);
-    }
-    return out;
-}
-
-static uint64_t getNtfsTimestamp() {
+uint64_t getNtfsTimestamp() {
     auto now_epoch = std::chrono::system_clock::now().time_since_epoch();
     int64_t unix_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now_epoch).count();
-    int64_t ntfs_ticks = (unix_ns / 100) + 116444736000000000ULL;
+    int64_t ntfs_ticks = (unix_ns / 100) + 116444736000000000LL;
     return static_cast<uint64_t>(ntfs_ticks);
 }
 
-static size_t writeResidentAttrHeader(
+size_t writeResidentAttrHeader(
     uint8_t* dst,
     uint32_t type,
     uint32_t content_size,
     uint16_t attr_id,
     const std::string& attr_name = ""
 ) {
-    auto u16_name = toUtf16Le(attr_name);
-    uint8_t name_len = static_cast<uint8_t>(attr_name.size());
+    auto u16_name = utf8ToUtf16LeBytes(attr_name, 255);
+    uint8_t name_len = static_cast<uint8_t>(u16_name.size() / 2);
     uint16_t name_offset = (name_len > 0) ? 24 : 0;
     uint16_t value_offset = (name_len > 0) ? static_cast<uint16_t>((24 + name_len * 2 + 7) & ~7) : 24;
     uint32_t total_attr_len = (value_offset + content_size + 7) & ~7;
 
-    std::memset(dst, 0, value_offset);
-    std::memcpy(dst + 0, &type, 4);
-    std::memcpy(dst + 4, &total_attr_len, 4);
-    dst[8] = 0; // Resident flag = 0
+    std::memset(dst, 0, total_attr_len);
+    writeLe32(dst + 0, type);
+    writeLe32(dst + 4, total_attr_len);
+    dst[8] = 0; // Resident
     dst[9] = name_len;
-    std::memcpy(dst + 10, &name_offset, 2);
-    uint16_t zero16 = 0;
-    std::memcpy(dst + 12, &zero16, 2);
-    std::memcpy(dst + 14, &attr_id, 2);
-    std::memcpy(dst + 16, &content_size, 4);
-    std::memcpy(dst + 20, &value_offset, 2);
-    dst[22] = 0;
-    dst[23] = 0;
+    writeLe16(dst + 10, name_offset);
+    writeLe16(dst + 12, 0);
+    writeLe16(dst + 14, attr_id);
+    writeLe32(dst + 16, content_size);
+    writeLe16(dst + 20, value_offset);
 
     if (name_len > 0) {
         std::memcpy(dst + name_offset, u16_name.data(), u16_name.size());
     }
-
     return value_offset;
 }
 
-static size_t encodeSingleRunlist(uint8_t* dst, uint64_t length, int64_t lcn) {
-    uint8_t len_bytes[8];
+// Encodes a single NTFS mapping-pair run with positive signed length & signed LCN offset.
+size_t encodeSingleRunlist(uint8_t* dst, uint64_t length, int64_t lcn) {
+    uint8_t len_bytes[9];
     uint8_t len_size = 0;
     uint64_t temp_len = length;
     while (temp_len > 0) {
         len_bytes[len_size++] = static_cast<uint8_t>(temp_len & 0xFF);
         temp_len >>= 8;
     }
-    if (len_size == 0) len_bytes[len_size++] = 0;
+    if (len_size == 0) {
+        len_bytes[len_size++] = 0;
+    } else if ((len_bytes[len_size - 1] & 0x80u) != 0 && len_size < 8) {
+        // NTFS decoders sign-extend mapping-pair lengths; append 0x00 so MSB bit 7 is never treated as negative
+        len_bytes[len_size++] = 0x00;
+    }
 
     uint8_t lcn_bytes[8];
     uint8_t lcn_size = 0;
@@ -300,18 +72,18 @@ static size_t encodeSingleRunlist(uint8_t* dst, uint64_t length, int64_t lcn) {
         uint8_t b = static_cast<uint8_t>(temp_lcn & 0xFF);
         lcn_bytes[lcn_size++] = b;
         temp_lcn >>= 8;
-        if ((temp_lcn == 0 && (b & 0x80) == 0) || (temp_lcn == -1 && (b & 0x80) != 0)) break;
+        if ((temp_lcn == 0 && (b & 0x80u) == 0) || (temp_lcn == -1 && (b & 0x80u) != 0)) break;
         if (lcn_size >= 8) break;
     }
 
-    dst[0] = static_cast<uint8_t>((lcn_size << 4) | (len_size & 0x0F));
+    dst[0] = static_cast<uint8_t>((lcn_size << 4) | (len_size & 0x0Fu));
     std::memcpy(dst + 1, len_bytes, len_size);
     std::memcpy(dst + 1 + len_size, lcn_bytes, lcn_size);
     dst[1 + len_size + lcn_size] = 0x00;
     return 1 + len_size + lcn_size + 1;
 }
 
-static size_t writeNonResidentAttr(
+size_t writeNonResidentAttr(
     uint8_t* dst,
     uint32_t type,
     uint64_t num_clusters,
@@ -321,41 +93,268 @@ static size_t writeNonResidentAttr(
     uint16_t attr_id,
     const std::string& attr_name = ""
 ) {
-    auto u16_name = toUtf16Le(attr_name);
-    uint8_t name_len = static_cast<uint8_t>(attr_name.size());
-    uint16_t hdr_size = 64; // 0x40
+    auto u16_name = utf8ToUtf16LeBytes(attr_name, 255);
+    uint8_t name_len = static_cast<uint8_t>(u16_name.size() / 2);
+    uint16_t hdr_size = 64;
     uint16_t mp_offset = static_cast<uint16_t>(hdr_size + ((name_len * 2 + 7) & ~7));
 
-    size_t rl_size = encodeSingleRunlist(dst + mp_offset, num_clusters, start_lcn);
+    uint8_t runlist_buf[24] = {0};
+    size_t rl_size = encodeSingleRunlist(runlist_buf, num_clusters, start_lcn);
     uint32_t total_attr_len = static_cast<uint32_t>((mp_offset + rl_size + 7) & ~7);
 
-    std::memset(dst, 0, mp_offset);
-    std::memcpy(dst + 0, &type, 4);
-    std::memcpy(dst + 4, &total_attr_len, 4);
-    dst[8] = 1; // Non-resident flag
+    std::memset(dst, 0, total_attr_len);
+    writeLe32(dst + 0, type);
+    writeLe32(dst + 4, total_attr_len);
+    dst[8] = 1; // Non-resident
     dst[9] = name_len;
-    uint16_t name_offset = hdr_size;
-    std::memcpy(dst + 10, &name_offset, 2);
-    uint16_t zero16 = 0;
-    std::memcpy(dst + 12, &zero16, 2);
-    std::memcpy(dst + 14, &attr_id, 2);
+    uint16_t name_offset = (name_len > 0) ? hdr_size : 0;
+    writeLe16(dst + 10, name_offset);
+    writeLe16(dst + 12, 0);
+    writeLe16(dst + 14, attr_id);
 
     uint64_t lowest_vcn = 0;
     uint64_t highest_vcn = num_clusters > 0 ? num_clusters - 1 : 0;
-    std::memcpy(dst + 16, &lowest_vcn, 8);
-    std::memcpy(dst + 24, &highest_vcn, 8);
-    std::memcpy(dst + 32, &mp_offset, 2);
+    writeLe64(dst + 16, lowest_vcn);
+    writeLe64(dst + 24, highest_vcn);
+    writeLe16(dst + 32, mp_offset);
 
     uint64_t allocated_size = num_clusters * cluster_size;
-    std::memcpy(dst + 40, &allocated_size, 8);
-    std::memcpy(dst + 48, &data_size, 8);
-    std::memcpy(dst + 56, &data_size, 8); // Initialized size
+    writeLe64(dst + 40, allocated_size);
+    writeLe64(dst + 48, data_size);
+    writeLe64(dst + 56, data_size);
 
     if (name_len > 0) {
         std::memcpy(dst + name_offset, u16_name.data(), u16_name.size());
     }
-
+    std::memcpy(dst + mp_offset, runlist_buf, rl_size);
     return total_attr_len;
+}
+
+size_t writeEmptyIndexRootAttr(uint8_t* dst, uint32_t cluster_size, uint16_t attr_id) {
+    uint8_t idx_root[48] = {0};
+    writeLe32(&idx_root[0], 0x30u); // Indexed attr = $FILE_NAME
+    writeLe32(&idx_root[4], 1u);    // Collation = FILENAME
+    writeLe32(&idx_root[8], 4096u); // Index Allocation Entry Size
+    idx_root[12] = (cluster_size >= 4096) ? 1u : static_cast<uint8_t>(4096u / cluster_size);
+
+    writeLe32(&idx_root[16], 16u); // First entry offset
+    writeLe32(&idx_root[20], 32u); // Total size of entries
+    writeLe32(&idx_root[24], 32u); // Allocated size of entries
+
+    writeLe16(&idx_root[40], 16u);   // Entry length
+    writeLe16(&idx_root[44], 0x02u); // INDEX_ENTRY_END
+
+    size_t val_off = writeResidentAttrHeader(dst, 0x90, 48, attr_id, "$I30");
+    std::memcpy(dst + val_off, idx_root, 48);
+    return (val_off + 48 + 7) & ~7;
+}
+
+void buildUnusedMftRecord(uint8_t* record, uint32_t record_number, void (*fixup)(uint8_t*, uint16_t, uint16_t, uint16_t)) {
+    std::memset(record, 0, 1024);
+    std::memcpy(record, "FILE", 4);
+    const uint16_t usa_offset = 48;
+    const uint16_t usa_count = 3;
+    const uint16_t seq_num = 1;
+    writeLe16(record + 4, usa_offset);
+    writeLe16(record + 6, usa_count);
+    writeLe16(record + 16, seq_num);
+    writeLe16(record + 18, 0); // link_count = 0 (unused)
+    writeLe16(record + 20, 56);
+    writeLe16(record + 22, 0); // flags = 0 (free)
+    writeLe32(record + 24, 64); // real_size
+    writeLe32(record + 28, 1024);
+    writeLe16(record + 40, 0); // next_attr_instance
+    writeLe32(record + 44, record_number); // NTFS 3.1 mft_record_number
+    writeLe32(record + 56, 0xFFFFFFFFu);
+    fixup(record, usa_offset, usa_count, seq_num);
+}
+
+void buildActiveMftRecord(
+    uint8_t* record,
+    uint32_t record_number,
+    const std::string& name,
+    uint16_t flags,
+    uint32_t cluster_size,
+    const NtfsClusterLayout& layout,
+    const std::string& volume_label,
+    void (*fixup)(uint8_t*, uint16_t, uint16_t, uint16_t)
+) {
+    std::memset(record, 0, 1024);
+    std::memcpy(record, "FILE", 4);
+
+    const uint16_t usa_offset = 48;
+    const uint16_t usa_count = 3;
+    const uint16_t seq_num = 1;
+    const uint16_t first_attr_offset = 56;
+    const bool is_dir = (flags & 0x0002u) != 0;
+
+    writeLe16(record + 4, usa_offset);
+    writeLe16(record + 6, usa_count);
+    writeLe16(record + 16, seq_num);
+    writeLe16(record + 18, 1); // link_count
+    writeLe16(record + 20, first_attr_offset);
+    writeLe16(record + 22, flags);
+    writeLe32(record + 28, 1024);
+    writeLe32(record + 44, record_number); // NTFS 3.1 mft_record_number
+
+    size_t offset = first_attr_offset;
+    uint16_t attr_id = 0;
+    uint64_t now_ts = getNtfsTimestamp();
+
+    // System metafiles (0..11) are Hidden + System (0x06)
+    uint32_t std_dos_flags = 0x06u;
+
+    // 1. $STANDARD_INFORMATION (0x10)
+    {
+        uint8_t std_info[48] = {0};
+        writeLe64(&std_info[0], now_ts);
+        writeLe64(&std_info[8], now_ts);
+        writeLe64(&std_info[16], now_ts);
+        writeLe64(&std_info[24], now_ts);
+        writeLe32(&std_info[32], std_dos_flags);
+
+        size_t val_off = writeResidentAttrHeader(record + offset, 0x10, 48, attr_id++);
+        std::memcpy(record + offset + val_off, std_info, 48);
+        offset = (offset + val_off + 48 + 7) & ~7;
+    }
+
+    // 2. $FILE_NAME (0x30)
+    if (!name.empty()) {
+        auto u16_name = utf8ToUtf16LeBytes(name, 255);
+        uint8_t name_len = static_cast<uint8_t>(u16_name.size() / 2);
+        uint32_t fn_size = 66 + static_cast<uint32_t>(u16_name.size());
+        std::vector<uint8_t> fn_content(fn_size, 0);
+
+        // Parent ref: MFT record 5 with matching sequence number 1 in top 16 bits
+        uint64_t parent_ref = (static_cast<uint64_t>(seq_num) << 48) | 5ULL;
+        writeLe64(&fn_content[0], parent_ref);
+        writeLe64(&fn_content[8], now_ts);
+        writeLe64(&fn_content[16], now_ts);
+        writeLe64(&fn_content[24], now_ts);
+        writeLe64(&fn_content[32], now_ts);
+
+        uint32_t fn_flags = is_dir ? (0x10000000u | 0x06u) : 0x06u;
+        writeLe32(&fn_content[56], fn_flags);
+        fn_content[64] = name_len;
+        // Win32 & DOS (3) only valid for <=8.3 names; longer names like "$BadClust" use Win32 (1)
+        fn_content[65] = (name_len <= 8) ? 3u : 1u;
+        std::memcpy(&fn_content[66], u16_name.data(), u16_name.size());
+
+        size_t val_off = writeResidentAttrHeader(record + offset, 0x30, fn_size, attr_id++);
+        std::memcpy(record + offset + val_off, fn_content.data(), fn_size);
+        offset = (offset + val_off + fn_size + 7) & ~7;
+    }
+
+    switch (record_number) {
+        case 0: { // $MFT
+            offset += writeNonResidentAttr(
+                record + offset, 0x80, layout.mft_clusters, 32768,
+                cluster_size, static_cast<int64_t>(layout.mft_lcn), attr_id++
+            );
+            // Resident $BITMAP (0xB0): only records 0..11 are allocated (0xFF, 0x0F)
+            uint8_t mft_bitmap[8] = {0xFF, 0x0F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+            size_t val_off = writeResidentAttrHeader(record + offset, 0xB0, 8, attr_id++);
+            std::memcpy(record + offset + val_off, mft_bitmap, 8);
+            offset = (offset + val_off + 8 + 7) & ~7;
+            break;
+        }
+        case 1: // $MFTMirr
+            offset += writeNonResidentAttr(
+                record + offset, 0x80, layout.mftmirr_clusters, 4096,
+                cluster_size, static_cast<int64_t>(layout.mftmirr_lcn), attr_id++
+            );
+            break;
+        case 2: // $LogFile
+            offset += writeNonResidentAttr(
+                record + offset, 0x80, layout.logfile_clusters, 2097152,
+                cluster_size, static_cast<int64_t>(layout.logfile_lcn), attr_id++
+            );
+            break;
+        case 3: { // $Volume
+            std::string label = volume_label.empty() ? "USB ADVANCE" : volume_label;
+            auto u16_label = utf8ToUtf16LeBytes(label, 32);
+            uint32_t label_bytes = static_cast<uint32_t>(u16_label.size());
+            size_t val_off = writeResidentAttrHeader(record + offset, 0x60, label_bytes, attr_id++);
+            std::memcpy(record + offset + val_off, u16_label.data(), label_bytes);
+            offset = (offset + val_off + label_bytes + 7) & ~7;
+
+            uint8_t vol_info[12] = {0};
+            vol_info[8] = 3; // NTFS 3.1
+            vol_info[9] = 1;
+            val_off = writeResidentAttrHeader(record + offset, 0x70, 12, attr_id++);
+            std::memcpy(record + offset + val_off, vol_info, 12);
+            offset = (offset + val_off + 12 + 7) & ~7;
+            break;
+        }
+        case 4: // $AttrDef
+            offset += writeNonResidentAttr(
+                record + offset, 0x80, layout.attrdef_clusters, 2560,
+                cluster_size, static_cast<int64_t>(layout.attrdef_lcn), attr_id++
+            );
+            break;
+        case 5:  // Root directory "."
+        case 11: // $Extend
+            offset += writeEmptyIndexRootAttr(record + offset, cluster_size, attr_id++);
+            break;
+        case 6: // $Bitmap
+            offset += writeNonResidentAttr(
+                record + offset, 0x80, layout.bitmap_clusters, layout.bitmap_bytes,
+                cluster_size, static_cast<int64_t>(layout.bitmap_lcn), attr_id++
+            );
+            break;
+        case 7: // $Boot
+            offset += writeNonResidentAttr(
+                record + offset, 0x80, layout.boot_clusters, 8192,
+                cluster_size, static_cast<int64_t>(layout.boot_lcn), attr_id++
+            );
+            break;
+        case 8: { // $BadClust
+            size_t val_off = writeResidentAttrHeader(record + offset, 0x80, 0, attr_id++, "$Bad");
+            offset = (offset + val_off + 7) & ~7;
+            break;
+        }
+        case 9: { // $Secure
+            size_t val_off = writeResidentAttrHeader(record + offset, 0x80, 0, attr_id++, "$SDS");
+            offset = (offset + val_off + 7) & ~7;
+            break;
+        }
+        case 10: // $UpCase
+            offset += writeNonResidentAttr(
+                record + offset, 0x80, layout.upcase_clusters, 131072,
+                cluster_size, static_cast<int64_t>(layout.upcase_lcn), attr_id++
+            );
+            break;
+        default:
+            break;
+    }
+
+    writeLe16(record + 40, attr_id); // next_attr_instance
+    writeLe32(record + offset, 0xFFFFFFFFu);
+    offset += 8;
+    writeLe32(record + 24, static_cast<uint32_t>(offset)); // real_size
+
+    fixup(record, usa_offset, usa_count, seq_num);
+}
+
+} // namespace
+
+uint32_t NtfsFormatter::calculateOptimalClusterSize(uint64_t capacity_bytes, uint32_t sector_size) {
+    // Scale cluster size on >16 TB drives to stay within Windows NTFS 32-bit cluster limit
+    uint32_t cs = std::max(4096u, sector_size);
+    while (cs < 65536u && (capacity_bytes / cs) >= 0xFFFFFFFFULL) {
+        cs <<= 1;
+    }
+    return cs;
+}
+
+void NtfsFormatter::applyUsaFixup(uint8_t* record, uint16_t usa_offset, uint16_t usa_count, uint16_t seq_num) {
+    writeLe16(record + usa_offset, seq_num);
+    std::memcpy(record + usa_offset + 2, record + 510, 2);
+    writeLe16(record + 510, seq_num);
+    if (usa_count >= 3) {
+        std::memcpy(record + usa_offset + 4, record + 1022, 2);
+        writeLe16(record + 1022, seq_num);
+    }
 }
 
 void NtfsFormatter::buildBootSector(
@@ -369,57 +368,31 @@ void NtfsFormatter::buildBootSector(
     out_boot_sector.assign(params.sector_size, 0);
     uint8_t* b = out_boot_sector.data();
 
-    // 0x00: x86 JMP instruction to bootstrap IPL at 0x54
-    b[0] = 0xEB;
-    b[1] = 0x52;
-    b[2] = 0x90;
-
-    // 0x03: OEM ID "NTFS    " (8 bytes)
+    b[0] = 0xEB; b[1] = 0x52; b[2] = 0x90;
     std::memcpy(&b[3], "NTFS    ", 8);
 
-    // BIOS Parameter Block (BPB)
-    uint16_t bytes_per_sector = static_cast<uint16_t>(params.sector_size);
-    std::memcpy(&b[0x0B], &bytes_per_sector, 2);
+    writeLe16(&b[0x0B], static_cast<uint16_t>(params.sector_size));
+    b[0x0D] = static_cast<uint8_t>(cluster_size / params.sector_size);
+    writeLe16(&b[0x0E], 0);
+    b[0x15] = 0xF8;
+    writeLe16(&b[0x18], 63);
+    writeLe16(&b[0x1A], 255);
+    uint32_t hidden = (params.start_lba > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : static_cast<uint32_t>(params.start_lba);
+    writeLe32(&b[0x1C], hidden);
 
-    uint8_t sectors_per_cluster = static_cast<uint8_t>(cluster_size / params.sector_size);
-    b[0x0D] = sectors_per_cluster;
+    b[0x24] = 0x80;
+    b[0x26] = 0x80;
 
-    uint16_t zero16 = 0;
-    std::memcpy(&b[0x0E], &zero16, 2);
+    uint64_t total_sec = params.sector_count - 1;
+    writeLe64(&b[0x28], total_sec);
+    writeLe64(&b[0x30], mft_cluster);
+    writeLe64(&b[0x38], mftmirr_cluster);
 
-    b[0x15] = 0xF8; // Media descriptor (fixed disk / mass storage)
+    b[0x40] = 0xF6; // -10 => 2^10 = 1024-byte MFT records
+    // Index buffer size is always 4096 bytes: 1 cluster when cluster_size == 4096, else 0xF4 (-12 => 2^12 = 4096)
+    b[0x44] = (cluster_size <= 4096) ? static_cast<uint8_t>(4096u / cluster_size) : 0xF4u;
 
-    uint16_t spt = 63;
-    std::memcpy(&b[0x18], &spt, 2);
-
-    uint16_t heads = 255;
-    std::memcpy(&b[0x1A], &heads, 2);
-
-    uint32_t hidden = static_cast<uint32_t>(params.start_lba);
-    std::memcpy(&b[0x1C], &hidden, 4);
-
-    b[0x24] = 0x80; // Physical drive number
-    b[0x25] = 0x00;
-    b[0x26] = 0x80; // Extended boot signature
-    b[0x27] = 0x00;
-
-    uint64_t total_sec = params.sector_count - 1; // Reserve backup boot sector
-    std::memcpy(&b[0x28], &total_sec, 8);
-
-    std::memcpy(&b[0x30], &mft_cluster, 8);
-    std::memcpy(&b[0x38], &mftmirr_cluster, 8);
-
-    b[0x40] = 0xF6; // Clusters per MFT record (-10 => 1024 bytes)
-    b[0x41] = 0x00;
-    b[0x42] = 0x00;
-    b[0x43] = 0x00;
-
-    b[0x44] = 0x01; // Clusters per index buffer (4096 bytes)
-    b[0x45] = 0x00;
-    b[0x46] = 0x00;
-    b[0x47] = 0x00;
-
-    std::memcpy(&b[0x48], &serial, 8);
+    writeLe64(&b[0x48], serial);
 
     static const uint8_t BOOT_CODE[] = {
         0x0e, 0x1f, 0xbe, 0x71, 0x7c, 0xac, 0x22, 0xc0, 0x74, 0x0b, 0x56, 0xb4, 0x0e, 0xbb, 0x07, 0x00,
@@ -427,305 +400,11 @@ void NtfsFormatter::buildBootSector(
         'A', ' ', 'd', 'i', 's', 'k', ' ', 'r', 'e', 'a', 'd', ' ', 'e', 'r', 'r', 'o', 'r', ' ',
         'o', 'c', 'c', 'u', 'r', 'r', 'e', 'd', '.', 0x0d, 0x0a, 0x00
     };
-    if (params.sector_size >= 0x54 + sizeof(BOOT_CODE)) {
-        std::memcpy(b + 0x54, BOOT_CODE, sizeof(BOOT_CODE));
-    }
+    std::memcpy(b + 0x54, BOOT_CODE, sizeof(BOOT_CODE));
 
-    b[params.sector_size - 2] = 0x55;
-    b[params.sector_size - 1] = 0xAA;
-}
-
-static void buildCompleteMftRecord(
-    uint8_t* record,
-    uint32_t record_number,
-    const std::string& name,
-    uint16_t flags,
-    uint32_t cluster_size,
-    uint64_t total_clusters,
-    const std::string& volume_label
-) {
-    std::memset(record, 0, 1024);
-
-    std::memcpy(record, "FILE", 4);
-    uint16_t usa_offset = 48; // 0x0030
-    uint16_t usa_count = 3;
-    uint16_t seq_num = 1;
-    uint16_t first_attr_offset = 56; // 0x0038
-    uint32_t allocated_size = 1024;
-
-    std::memcpy(record + 4, &usa_offset, 2);
-    std::memcpy(record + 6, &usa_count, 2);
-    std::memcpy(record + 16, &seq_num, 2);
-    uint16_t link_count = 1;
-    std::memcpy(record + 18, &link_count, 2);
-    std::memcpy(record + 20, &first_attr_offset, 2);
-    std::memcpy(record + 22, &flags, 2);
-    std::memcpy(record + 28, &allocated_size, 4);
-
-    size_t offset = 56;
-    uint16_t attr_id = 0;
-    uint64_t now_ts = getNtfsTimestamp();
-
-    // 1. $STANDARD_INFORMATION (Type 0x10, 48 bytes)
-    {
-        uint8_t std_info[48] = {0};
-        std::memcpy(&std_info[0], &now_ts, 8);
-        std::memcpy(&std_info[8], &now_ts, 8);
-        std::memcpy(&std_info[16], &now_ts, 8);
-        std::memcpy(&std_info[24], &now_ts, 8);
-        uint32_t dos_flags = (flags & 0x0002) ? 0x10 : 0x20;
-        std::memcpy(&std_info[32], &dos_flags, 4);
-
-        size_t val_off = writeResidentAttrHeader(record + offset, 0x10, 48, attr_id++);
-        std::memcpy(record + offset + val_off, std_info, 48);
-        offset = (offset + val_off + 48 + 7) & ~7;
-    }
-
-    // 2. $FILE_NAME (Type 0x30)
-    if (!name.empty()) {
-        auto u16_name = toUtf16Le(name);
-        uint8_t name_len = static_cast<uint8_t>(name.size());
-        uint32_t fn_size = 66 + (name_len * 2);
-        std::vector<uint8_t> fn_content(fn_size, 0);
-
-        uint64_t parent_ref = 5;
-        std::memcpy(&fn_content[0], &parent_ref, 8);
-        std::memcpy(&fn_content[8], &now_ts, 8);
-        std::memcpy(&fn_content[16], &now_ts, 8);
-        std::memcpy(&fn_content[24], &now_ts, 8);
-        std::memcpy(&fn_content[32], &now_ts, 8);
-        uint32_t dos_flags = (flags & 0x0002) ? 0x10 : 0x20;
-        std::memcpy(&fn_content[56], &dos_flags, 4);
-        fn_content[64] = name_len;
-        fn_content[65] = (name == "$MFT" || name == "$LogFile" || name == "$Volume" || name == "$Bitmap" || name == "$Boot" || name == "$UpCase") ? 0 : 3;
-        std::memcpy(&fn_content[66], u16_name.data(), u16_name.size());
-
-        size_t val_off = writeResidentAttrHeader(record + offset, 0x30, fn_size, attr_id++);
-        std::memcpy(record + offset + val_off, fn_content.data(), fn_size);
-        offset = (offset + val_off + fn_size + 7) & ~7;
-    }
-
-    switch (record_number) {
-        case 0: // $MFT
-        {
-            offset += writeNonResidentAttr(
-                record + offset,
-                0x80, // $DATA
-                8,    // 8 clusters = 32 KB
-                32768,
-                cluster_size,
-                4,    // Start LCN = 4
-                attr_id++
-            );
-
-            // Resident $BITMAP (0xB0): 32 records allocated = 4 bytes (0xFF, 0xFF, 0xFF, 0xFF)
-            uint8_t mft_bitmap[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00 };
-            size_t val_off = writeResidentAttrHeader(record + offset, 0xB0, 8, attr_id++);
-            std::memcpy(record + offset + val_off, mft_bitmap, 8);
-            offset = (offset + val_off + 8 + 7) & ~7;
-            break;
-        }
-
-        case 1: // $MFTMirr
-        {
-            offset += writeNonResidentAttr(
-                record + offset,
-                0x80,
-                1,
-                4096,
-                cluster_size,
-                12,
-                attr_id++
-            );
-            break;
-        }
-
-        case 2: // $LogFile
-        {
-            offset += writeNonResidentAttr(
-                record + offset,
-                0x80,
-                512,
-                2097152,
-                cluster_size,
-                16,
-                attr_id++
-            );
-            break;
-        }
-
-        case 3: // $Volume
-        {
-            std::string label = volume_label.empty() ? "USB ADVANCE" : volume_label;
-            auto u16_label = toUtf16Le(label);
-            size_t val_off = writeResidentAttrHeader(record + offset, 0x60, static_cast<uint32_t>(u16_label.size()), attr_id++);
-            std::memcpy(record + offset + val_off, u16_label.data(), u16_label.size());
-            offset = (offset + val_off + u16_label.size() + 7) & ~7;
-
-            uint8_t vol_info[12] = {0};
-            vol_info[8] = 3; // NTFS 3.1
-            vol_info[9] = 1;
-            vol_info[10] = 0;
-            val_off = writeResidentAttrHeader(record + offset, 0x70, 12, attr_id++);
-            std::memcpy(record + offset + val_off, vol_info, 12);
-            offset = (offset + val_off + 12 + 7) & ~7;
-            break;
-        }
-
-        case 4: // $AttrDef
-        {
-            offset += writeNonResidentAttr(
-                record + offset,
-                0x80,
-                1,
-                2560,
-                cluster_size,
-                13,
-                attr_id++
-            );
-            break;
-        }
-
-        case 5: // . (Root directory)
-        {
-            uint8_t idx_root[48] = {0};
-            uint32_t indexed_attr = 0x30;
-            uint32_t collation = 1;
-            uint32_t idx_block_size = 4096;
-            uint8_t clusters_per_block = 1;
-
-            std::memcpy(&idx_root[0], &indexed_attr, 4);
-            std::memcpy(&idx_root[4], &collation, 4);
-            std::memcpy(&idx_root[8], &idx_block_size, 4);
-            idx_root[12] = clusters_per_block;
-
-            uint32_t first_entry_offset = 16;
-            uint32_t total_entry_size = 32;
-            uint32_t allocated_entry_size = 32;
-            std::memcpy(&idx_root[16], &first_entry_offset, 4);
-            std::memcpy(&idx_root[20], &total_entry_size, 4);
-            std::memcpy(&idx_root[24], &allocated_entry_size, 4);
-
-            // Index entry starts at offset 32 (16 bytes header + 16 offset):
-            // Bytes 32..39: FileReference (uint64_t = 0 for end-marker entry)
-            uint64_t zero_fileref = 0;
-            std::memcpy(&idx_root[32], &zero_fileref, 8);
-
-            // Byte 40..41: Entry length (uint16_t = 16)
-            uint16_t entry_length = 16;
-            std::memcpy(&idx_root[40], &entry_length, 2);
-
-            // Byte 42..43: Key length (uint16_t = 0)
-            uint16_t key_length = 0;
-            std::memcpy(&idx_root[42], &key_length, 2);
-
-            // Byte 44..45: Entry flags (uint16_t = 0x02: INDEX_ENTRY_END)
-            uint16_t entry_flags = 0x02;
-            std::memcpy(&idx_root[44], &entry_flags, 2);
-
-            size_t val_off = writeResidentAttrHeader(record + offset, 0x90, 48, attr_id++, "$I30");
-            std::memcpy(record + offset + val_off, idx_root, 48);
-            offset = (offset + val_off + 48 + 7) & ~7;
-            break;
-        }
-
-        case 6: // $Bitmap
-        {
-            uint64_t bitmap_bytes = (total_clusters + 7) / 8;
-            uint64_t bitmap_clusters = (bitmap_bytes + cluster_size - 1) / cluster_size;
-            offset += writeNonResidentAttr(
-                record + offset,
-                0x80,
-                bitmap_clusters,
-                bitmap_bytes,
-                cluster_size,
-                560,
-                attr_id++
-            );
-            break;
-        }
-
-        case 7: // $Boot
-        {
-            offset += writeNonResidentAttr(
-                record + offset,
-                0x80,
-                2,
-                8192,
-                cluster_size,
-                0,
-                attr_id++
-            );
-            break;
-        }
-
-        case 8: // $BadClust
-        {
-            size_t val_off = writeResidentAttrHeader(record + offset, 0x80, 0, attr_id++, "$Bad");
-            offset = (offset + val_off + 7) & ~7;
-            break;
-        }
-
-        case 9: // $Secure
-        {
-            size_t val_off = writeResidentAttrHeader(record + offset, 0x80, 0, attr_id++, "$SDS");
-            offset = (offset + val_off + 7) & ~7;
-            break;
-        }
-
-        case 10: // $UpCase
-        {
-            offset += writeNonResidentAttr(
-                record + offset,
-                0x80,
-                32,
-                131072,
-                cluster_size,
-                528,
-                attr_id++
-            );
-            break;
-        }
-
-        case 11: // $Extend
-        {
-            uint8_t idx_root[48] = {0};
-            uint32_t indexed_attr = 0x30;
-            uint32_t collation = 1;
-            uint32_t idx_block_size = 4096;
-            std::memcpy(&idx_root[0], &indexed_attr, 4);
-            std::memcpy(&idx_root[4], &collation, 4);
-            std::memcpy(&idx_root[8], &idx_block_size, 4);
-            idx_root[12] = 1;
-            uint32_t first_entry_offset = 16;
-            uint32_t total_entry_size = 32;
-            uint32_t allocated_entry_size = 32;
-            std::memcpy(&idx_root[16], &first_entry_offset, 4);
-            std::memcpy(&idx_root[20], &total_entry_size, 4);
-            std::memcpy(&idx_root[24], &allocated_entry_size, 4);
-            uint16_t entry_length = 16;
-            uint16_t entry_flags = 0x02; // INDEX_ENTRY_END
-            std::memcpy(&idx_root[32], &entry_length, 2);
-            std::memcpy(&idx_root[36], &entry_flags, 2);
-
-            size_t val_off = writeResidentAttrHeader(record + offset, 0x90, 48, attr_id++, "$I30");
-            std::memcpy(record + offset + val_off, idx_root, 48);
-            offset = (offset + val_off + 48 + 7) & ~7;
-            break;
-        }
-
-        default:
-            break;
-    }
-
-    uint32_t end_marker = 0xFFFFFFFF;
-    std::memcpy(record + offset, &end_marker, 4);
-    offset += 8;
-
-    uint32_t real_size = static_cast<uint32_t>(offset);
-    std::memcpy(record + 24, &real_size, 4);
-
-    NtfsFormatter::applyUsaFixup(record, usa_offset, usa_count, seq_num);
+    // Boot signature is ALWAYS at byte offset 510..511 (0x1FE), including on 4Kn disks
+    b[510] = 0x55;
+    b[511] = 0xAA;
 }
 
 bool NtfsFormatter::format(
@@ -733,131 +412,171 @@ bool NtfsFormatter::format(
     WriteSectorsFn write_fn,
     ProgressFn progress_fn
 ) {
-    if (params.sector_count < 4096) {
-        return false; // Partition must be at least 2 MB
+    uint64_t capacity_bytes = 0;
+    uint64_t end_lba = 0;
+    if (!isPowerOfTwo(params.sector_size) || params.sector_size < 512 || params.sector_size > 4096 ||
+        params.sector_count < 4096 ||
+        !safeMulU64(params.sector_count, params.sector_size, capacity_bytes) ||
+        !safeAddU64(params.start_lba, params.sector_count, end_lba)) {
+        return false;
     }
 
     uint32_t cluster_size = params.cluster_size_bytes > 0
         ? params.cluster_size_bytes
-        : calculateOptimalClusterSize(params.sector_count * params.sector_size);
+        : calculateOptimalClusterSize(capacity_bytes, params.sector_size);
 
+    if (!isPowerOfTwo(cluster_size) || cluster_size < 4096 || cluster_size > 65536 ||
+        cluster_size < params.sector_size || (cluster_size / params.sector_size) > 128) {
+        return false;
+    }
+
+    uint64_t total_sec = params.sector_count - 1;
     uint32_t sectors_per_cluster = cluster_size / params.sector_size;
-    uint64_t total_clusters = params.sector_count / sectors_per_cluster;
+    uint64_t total_clusters = total_sec / sectors_per_cluster;
+
+    NtfsClusterLayout layout = computeNtfsLayout(total_clusters, cluster_size);
+    if (total_clusters <= layout.total_system_clusters) {
+        return false;
+    }
 
     progress_fn(5.0f, "Calculating canonical NTFS 3.1 geometry and structures...");
 
-    uint64_t mft_cluster = 4;
-    uint64_t mftmirr_cluster = 12;
-    uint64_t serial = generateVolumeSerial();
+    uint64_t serial = generateRandomU64();
 
-    // 1. Build and write Volume Boot Record (and clean cluster 0) at LBA 0
+    // 1. Volume Boot Record & $Boot area + Backup Boot Record
     progress_fn(12.0f, "Writing NTFS Volume Boot Record (LBA 0)...");
     std::vector<uint8_t> boot_sector;
-    buildBootSector(params, cluster_size, mft_cluster, mftmirr_cluster, serial, boot_sector);
+    buildBootSector(params, cluster_size, layout.mft_lcn, layout.mftmirr_lcn, serial, boot_sector);
 
-    // Prepare full boot cluster (cluster 0) with VBR at sector 0 and zeroed trailing sectors
-    std::vector<uint8_t> boot_cluster(cluster_size, 0);
-    std::memcpy(boot_cluster.data(), boot_sector.data(), params.sector_size);
-
-    if (!write_fn(params.start_lba, sectors_per_cluster, boot_cluster.data())) {
+    std::vector<uint8_t> boot_area(static_cast<size_t>(layout.boot_clusters * cluster_size), 0);
+    std::memcpy(boot_area.data(), boot_sector.data(), params.sector_size);
+    if (!writeChunkedBuffer(
+            write_fn, params.start_lba, boot_area.data(),
+            layout.boot_clusters * sectors_per_cluster, params.sector_size
+        )) {
         return false;
     }
 
-    // Write Backup Boot Record to the last sector of partition
     progress_fn(20.0f, "Writing NTFS Backup Boot Record...");
-    uint64_t backup_lba = params.start_lba + params.sector_count - 1;
-    if (!write_fn(backup_lba, 1, boot_sector.data())) {
+    if (!write_fn(params.start_lba + params.sector_count - 1, 1, boot_sector.data())) {
         return false;
     }
 
-    // 2. Initialize and write Master File Table (MFT, 32 records of 1024 bytes = 32 KB)
+    // 2. Master File Table ($MFT) + $MFTMirr
     progress_fn(32.0f, "Generating Master File Table ($MFT)...");
-    std::vector<uint8_t> mft_buffer(32 * 1024, 0);
+    std::vector<uint8_t> mft_buffer(static_cast<size_t>(layout.mft_clusters * cluster_size), 0);
 
-    buildCompleteMftRecord(&mft_buffer[0 * 1024], 0, "$MFT", 1, cluster_size, total_clusters, params.volume_label);
-    buildCompleteMftRecord(&mft_buffer[1 * 1024], 1, "$MFTMirr", 1, cluster_size, total_clusters, params.volume_label);
-    buildCompleteMftRecord(&mft_buffer[2 * 1024], 2, "$LogFile", 1, cluster_size, total_clusters, params.volume_label);
-    buildCompleteMftRecord(&mft_buffer[3 * 1024], 3, "$Volume", 1, cluster_size, total_clusters, params.volume_label);
-    buildCompleteMftRecord(&mft_buffer[4 * 1024], 4, "$AttrDef", 1, cluster_size, total_clusters, params.volume_label);
-    buildCompleteMftRecord(&mft_buffer[5 * 1024], 5, ".", 3, cluster_size, total_clusters, params.volume_label);
-    buildCompleteMftRecord(&mft_buffer[6 * 1024], 6, "$Bitmap", 1, cluster_size, total_clusters, params.volume_label);
-    buildCompleteMftRecord(&mft_buffer[7 * 1024], 7, "$Boot", 1, cluster_size, total_clusters, params.volume_label);
-    buildCompleteMftRecord(&mft_buffer[8 * 1024], 8, "$BadClust", 1, cluster_size, total_clusters, params.volume_label);
-    buildCompleteMftRecord(&mft_buffer[9 * 1024], 9, "$Secure", 1, cluster_size, total_clusters, params.volume_label);
-    buildCompleteMftRecord(&mft_buffer[10 * 1024], 10, "$UpCase", 1, cluster_size, total_clusters, params.volume_label);
-    buildCompleteMftRecord(&mft_buffer[11 * 1024], 11, "$Extend", 3, cluster_size, total_clusters, params.volume_label);
-
-    // Reserved records 12 to 31
+    static const struct { uint32_t id; const char* name; uint16_t flags; } META_RECORDS[] = {
+        {0, "$MFT", 1}, {1, "$MFTMirr", 1}, {2, "$LogFile", 1}, {3, "$Volume", 1},
+        {4, "$AttrDef", 1}, {5, ".", 3}, {6, "$Bitmap", 1}, {7, "$Boot", 1},
+        {8, "$BadClust", 1}, {9, "$Secure", 1}, {10, "$UpCase", 1}, {11, "$Extend", 3}
+    };
+    for (const auto& rec : META_RECORDS) {
+        buildActiveMftRecord(
+            &mft_buffer[rec.id * 1024], rec.id, rec.name, rec.flags,
+            cluster_size, layout, params.volume_label, &NtfsFormatter::applyUsaFixup
+        );
+    }
     for (uint32_t r = 12; r < 32; ++r) {
-        buildCompleteMftRecord(&mft_buffer[r * 1024], r, "", 0, cluster_size, total_clusters, params.volume_label);
+        buildUnusedMftRecord(&mft_buffer[r * 1024], r, &NtfsFormatter::applyUsaFixup);
     }
 
-    // Write Primary $MFT (32 KB = 8 clusters starting at cluster 4)
-    uint64_t mft_lba = params.start_lba + (mft_cluster * sectors_per_cluster);
-    uint32_t mft_sectors = static_cast<uint32_t>(mft_buffer.size() / params.sector_size);
-    if (!write_fn(mft_lba, mft_sectors, mft_buffer.data())) {
+    uint64_t mft_lba = params.start_lba + (layout.mft_lcn * sectors_per_cluster);
+    if (!writeChunkedBuffer(write_fn, mft_lba, mft_buffer.data(), mft_buffer.size() / params.sector_size, params.sector_size)) {
         return false;
     }
 
-    // Write $MFTMirr (Mirror of records 0..3: 4 KB = 1 cluster at cluster 12)
     progress_fn(48.0f, "Writing $MFTMirr mirror records...");
-    uint64_t mftmirr_lba = params.start_lba + (mftmirr_cluster * sectors_per_cluster);
-    if (!write_fn(mftmirr_lba, sectors_per_cluster, mft_buffer.data())) {
+    std::vector<uint8_t> mftmirr_buffer(static_cast<size_t>(layout.mftmirr_clusters * cluster_size), 0);
+    std::memcpy(mftmirr_buffer.data(), mft_buffer.data(), 4096);
+    uint64_t mftmirr_lba = params.start_lba + (layout.mftmirr_lcn * sectors_per_cluster);
+    if (!writeChunkedBuffer(
+            write_fn, mftmirr_lba, mftmirr_buffer.data(),
+            mftmirr_buffer.size() / params.sector_size, params.sector_size
+        )) {
         return false;
     }
 
-    // 3. Write $AttrDef (cluster 13)
+    // 3. $AttrDef
     progress_fn(55.0f, "Writing $AttrDef schema definitions...");
-    std::vector<uint8_t> attrdef_cluster(cluster_size, 0);
-    std::memcpy(attrdef_cluster.data(), ATTRDEF_NTFS3X, sizeof(ATTRDEF_NTFS3X));
-    uint64_t attrdef_lba = params.start_lba + (13 * sectors_per_cluster);
-    if (!write_fn(attrdef_lba, sectors_per_cluster, attrdef_cluster.data())) {
+    std::vector<uint8_t> attrdef_raw;
+    buildNtfs31AttrDef(attrdef_raw);
+    std::vector<uint8_t> attrdef_area(static_cast<size_t>(layout.attrdef_clusters * cluster_size), 0);
+    std::memcpy(attrdef_area.data(), attrdef_raw.data(), attrdef_raw.size());
+    uint64_t attrdef_lba = params.start_lba + (layout.attrdef_lcn * sectors_per_cluster);
+    if (!writeChunkedBuffer(
+            write_fn, attrdef_lba, attrdef_area.data(),
+            attrdef_area.size() / params.sector_size, params.sector_size
+        )) {
         return false;
     }
 
-    // 4. Initialize $LogFile (clusters 16..527 = 2 MB prefilled with 0xFF)
+    // 4. $LogFile (2 MB prefilled with 0xFF in 64 KB chunks)
     progress_fn(65.0f, "Pre-allocating $LogFile transaction journal (2 MB)...");
-    std::vector<uint8_t> logfile_chunk(64 * 1024, 0xFF); // 64 KB batches
+    std::vector<uint8_t> logfile_chunk(64 * 1024, 0xFF);
     uint32_t logfile_chunk_sectors = static_cast<uint32_t>(logfile_chunk.size() / params.sector_size);
-    uint64_t logfile_start_lba = params.start_lba + (16 * sectors_per_cluster);
-    uint64_t logfile_total_sectors = 512 * sectors_per_cluster;
+    uint64_t logfile_start_lba = params.start_lba + (layout.logfile_lcn * sectors_per_cluster);
+    uint64_t logfile_total_sectors = layout.logfile_clusters * sectors_per_cluster;
     uint64_t written_sectors = 0;
     while (written_sectors < logfile_total_sectors) {
-        uint32_t to_write = static_cast<uint32_t>(std::min<uint64_t>(logfile_chunk_sectors, logfile_total_sectors - written_sectors));
+        uint32_t to_write = static_cast<uint32_t>(
+            std::min<uint64_t>(logfile_chunk_sectors, logfile_total_sectors - written_sectors)
+        );
         if (!write_fn(logfile_start_lba + written_sectors, to_write, logfile_chunk.data())) {
             return false;
         }
         written_sectors += to_write;
     }
 
-    // 5. Generate and write $UpCase table (clusters 528..559 = 128 KB)
+    // 5. Canonical $UpCase table (128 KB)
     progress_fn(80.0f, "Generating Unicode $UpCase table (128 KB)...");
-    std::vector<uint8_t> upcase_buffer(128 * 1024, 0);
-    buildUpcaseTable(reinterpret_cast<uint16_t*>(upcase_buffer.data()));
-
-    uint64_t upcase_lba = params.start_lba + (528 * sectors_per_cluster);
-    uint32_t upcase_sectors = static_cast<uint32_t>(upcase_buffer.size() / params.sector_size);
-    if (!write_fn(upcase_lba, upcase_sectors, upcase_buffer.data())) {
+    std::vector<uint8_t> upcase_raw;
+    buildCanonicalUpcaseTable(upcase_raw);
+    std::vector<uint8_t> upcase_area(static_cast<size_t>(layout.upcase_clusters * cluster_size), 0);
+    std::memcpy(upcase_area.data(), upcase_raw.data(), upcase_raw.size());
+    uint64_t upcase_lba = params.start_lba + (layout.upcase_lcn * sectors_per_cluster);
+    if (!writeChunkedBuffer(
+            write_fn, upcase_lba, upcase_area.data(),
+            upcase_area.size() / params.sector_size, params.sector_size
+        )) {
         return false;
     }
 
-    // 6. Write $Bitmap (cluster 560)
-    progress_fn(92.0f, "Generating volume cluster bitmap ($Bitmap)...");
-    uint64_t bitmap_bytes = (total_clusters + 7) / 8;
-    uint64_t bitmap_clusters = (bitmap_bytes + cluster_size - 1) / cluster_size;
-    uint64_t bitmap_alloc_bytes = bitmap_clusters * cluster_size;
-    std::vector<uint8_t> bitmap(bitmap_alloc_bytes, 0);
+    // 6. Stream $Bitmap (marks clusters 0..total_system_clusters-1 AND trailing padding bits beyond total_clusters as 1)
+    progress_fn(90.0f, "Generating volume cluster bitmap ($Bitmap)...");
+    uint64_t bitmap_alloc_bytes = layout.bitmap_clusters * cluster_size;
+    const uint64_t chunk_capacity = 64ULL * 1024ULL;
+    std::vector<uint8_t> bitmap_chunk(static_cast<size_t>(std::min(chunk_capacity, bitmap_alloc_bytes)), 0);
+    uint64_t bitmap_lba = params.start_lba + (layout.bitmap_lcn * sectors_per_cluster);
+    uint64_t written_bytes = 0;
 
-    // Mark system allocated clusters as in use (bit = 1)
-    uint64_t system_allocated_clusters = 560 + bitmap_clusters;
-    for (uint64_t c = 0; c < system_allocated_clusters && c < total_clusters; ++c) {
-        bitmap[c / 8] |= (1 << (c % 8));
+    while (written_bytes < bitmap_alloc_bytes) {
+        uint64_t this_bytes = std::min<uint64_t>(bitmap_chunk.size(), bitmap_alloc_bytes - written_bytes);
+        for (uint64_t b = 0; b < this_bytes; ++b) {
+            uint64_t bit_start = (written_bytes + b) * 8;
+            uint8_t val = 0;
+            for (uint8_t bit = 0; bit < 8; ++bit) {
+                uint64_t cluster_idx = bit_start + bit;
+                if (cluster_idx < layout.total_system_clusters || cluster_idx >= total_clusters) {
+                    val |= static_cast<uint8_t>(1u << bit);
+                }
+            }
+            bitmap_chunk[b] = val;
+        }
+        uint32_t chunk_sectors = static_cast<uint32_t>(this_bytes / params.sector_size);
+        if (!write_fn(bitmap_lba + (written_bytes / params.sector_size), chunk_sectors, bitmap_chunk.data())) {
+            return false;
+        }
+        written_bytes += this_bytes;
     }
 
-    uint64_t bitmap_lba = params.start_lba + (560 * sectors_per_cluster);
-    uint32_t bitmap_sectors = static_cast<uint32_t>(bitmap_alloc_bytes / params.sector_size);
-    if (!write_fn(bitmap_lba, bitmap_sectors, bitmap.data())) {
-        return false;
+    if (!params.quick_format && total_clusters > layout.total_system_clusters) {
+        progress_fn(94.0f, "Performing full zero wipe of data clusters...");
+        uint64_t wipe_lba = params.start_lba + (layout.total_system_clusters * sectors_per_cluster);
+        uint64_t wipe_sectors = (total_clusters - layout.total_system_clusters) * sectors_per_cluster;
+        if (!writeChunkedZeroes(write_fn, wipe_lba, wipe_sectors, params.sector_size)) {
+            return false;
+        }
     }
 
     progress_fn(98.0f, "Finalizing NTFS structures and flushing buffers...");

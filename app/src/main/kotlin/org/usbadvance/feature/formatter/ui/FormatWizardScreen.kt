@@ -1,7 +1,5 @@
 package org.usbadvance.feature.formatter.ui
 
-import org.usbadvance.R
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,14 +22,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -41,22 +36,23 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.usbadvance.R
 import org.usbadvance.core.storage.model.FilesystemType
 import org.usbadvance.core.storage.model.PartitionTableType
 import org.usbadvance.feature.formatter.vm.FormatterStep
 import org.usbadvance.feature.formatter.vm.FormatterViewModel
+import org.usbadvance.ui.components.DeviceSummaryCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -66,7 +62,7 @@ fun FormatWizardScreen(
     modifier: Modifier = Modifier,
     requireStrictConfirmation: Boolean = true
 ) {
-    val state by viewModel.uiState.collectAsState()
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     if (state.step is FormatterStep.SafetyConfirmation) {
@@ -89,6 +85,7 @@ fun FormatWizardScreen(
     }
 
     Scaffold(
+        modifier = modifier,
         topBar = {
             TopAppBar(
                 title = {
@@ -107,9 +104,7 @@ fun FormatWizardScreen(
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFF0B0F19)
-                )
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0B0F19))
             )
         },
         bottomBar = {
@@ -141,8 +136,7 @@ fun FormatWizardScreen(
                 }
             }
         },
-        containerColor = Color(0xFF0B0F19),
-        modifier = modifier
+        containerColor = Color(0xFF0B0F19)
     ) { padding ->
         Column(
             modifier = Modifier
@@ -152,51 +146,17 @@ fun FormatWizardScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Target device summary card
             state.device?.let { dev ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xFF131A29))
-                        .border(1.dp, Color(0xFF2E3D5B), RoundedCornerShape(18.dp))
-                        .padding(16.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF1E293B)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Storage,
-                                contentDescription = null,
-                                tint = Color(0xFF00E5FF),
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = dev.name,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                fontSize = 15.sp
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = stringResource(R.string.format_wizard_device_info, dev.geometry.getFormattedCapacity(), dev.geometry.sectorSize),
-                                fontSize = 12.sp,
-                                color = Color(0xFF94A3B8)
-                            )
-                        }
-                    }
-                }
+                DeviceSummaryCard(
+                    title = dev.name,
+                    subtitle = stringResource(
+                        R.string.format_wizard_device_info,
+                        dev.geometry.getFormattedCapacity(),
+                        dev.geometry.sectorSize
+                    )
+                )
             }
 
-            // Volume label (Name)
             Text(
                 text = stringResource(R.string.format_wizard_volume_label),
                 fontSize = 14.sp,
@@ -210,7 +170,11 @@ fun FormatWizardScreen(
                 singleLine = true,
                 trailingIcon = {
                     IconButton(onClick = { viewModel.updateVolumeLabel("USB_${System.currentTimeMillis() % 10000}") }) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = stringResource(R.string.format_wizard_generate_name), tint = Color(0xFF00E5FF))
+                        Icon(
+                            Icons.Default.AutoAwesome,
+                            contentDescription = stringResource(R.string.format_wizard_generate_name),
+                            tint = Color(0xFF00E5FF)
+                        )
                     }
                 },
                 colors = OutlinedTextFieldDefaults.colors(
@@ -227,7 +191,6 @@ fun FormatWizardScreen(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Filesystem selection cards
             Text(
                 text = stringResource(R.string.format_wizard_choose_fs),
                 fontSize = 14.sp,
@@ -236,7 +199,6 @@ fun FormatWizardScreen(
             )
 
             FilesystemOptionCard(
-                fs = FilesystemType.EXFAT,
                 title = "exFAT",
                 subtitle = stringResource(R.string.format_wizard_exfat_desc),
                 badge = stringResource(R.string.format_wizard_badge_modern),
@@ -244,9 +206,7 @@ fun FormatWizardScreen(
                 isSelected = state.options.filesystemType == FilesystemType.EXFAT,
                 onSelect = { viewModel.updateFilesystem(FilesystemType.EXFAT) }
             )
-
             FilesystemOptionCard(
-                fs = FilesystemType.FAT32,
                 title = "FAT32",
                 subtitle = stringResource(R.string.format_wizard_fat32_desc),
                 badge = stringResource(R.string.format_wizard_badge_universal),
@@ -254,9 +214,7 @@ fun FormatWizardScreen(
                 isSelected = state.options.filesystemType == FilesystemType.FAT32,
                 onSelect = { viewModel.updateFilesystem(FilesystemType.FAT32) }
             )
-
             FilesystemOptionCard(
-                fs = FilesystemType.NTFS,
                 title = "NTFS",
                 subtitle = stringResource(R.string.format_wizard_ntfs_desc),
                 badge = stringResource(R.string.format_wizard_badge_windows),
@@ -264,9 +222,7 @@ fun FormatWizardScreen(
                 isSelected = state.options.filesystemType == FilesystemType.NTFS,
                 onSelect = { viewModel.updateFilesystem(FilesystemType.NTFS) }
             )
-
             FilesystemOptionCard(
-                fs = FilesystemType.EXT4,
                 title = "ext4",
                 subtitle = stringResource(R.string.format_wizard_ext4_desc),
                 badge = stringResource(R.string.format_wizard_badge_linux),
@@ -274,9 +230,7 @@ fun FormatWizardScreen(
                 isSelected = state.options.filesystemType == FilesystemType.EXT4,
                 onSelect = { viewModel.updateFilesystem(FilesystemType.EXT4) }
             )
-
             FilesystemOptionCard(
-                fs = FilesystemType.FAT16,
                 title = "FAT16",
                 subtitle = stringResource(R.string.format_wizard_fat16_desc),
                 badge = stringResource(R.string.format_wizard_badge_legacy),
@@ -287,7 +241,6 @@ fun FormatWizardScreen(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Partition scheme selection (MBR vs GPT)
             Text(
                 text = stringResource(R.string.format_wizard_partition_scheme),
                 fontSize = 14.sp,
@@ -314,7 +267,6 @@ fun FormatWizardScreen(
                 )
             }
 
-            // Formatting mode (Quick vs Full Zero Wipe)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -337,10 +289,11 @@ fun FormatWizardScreen(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = if (state.options.quickFormat)
+                            text = if (state.options.quickFormat) {
                                 stringResource(R.string.format_wizard_quick_format_true_desc)
-                            else
-                                stringResource(R.string.format_wizard_quick_format_false_desc),
+                            } else {
+                                stringResource(R.string.format_wizard_quick_format_false_desc)
+                            },
                             fontSize = 12.sp,
                             color = Color(0xFF94A3B8)
                         )
@@ -358,27 +311,16 @@ fun FormatWizardScreen(
                 }
             }
 
-            // Real-time validation errors and warnings
             if (!state.validationResult.isValid) {
-                val errorList = state.validationResult.errors
-                val keyList = state.validationResult.errorKeys
-                errorList.forEachIndexed { index, defaultMsg ->
-                    val key = keyList.getOrNull(index)
-                    val localizedMsg = if (key != null) {
-                        val resId = context.resources.getIdentifier(key, "string", context.packageName)
-                        if (resId != 0) context.getString(resId) else defaultMsg
-                    } else defaultMsg
+                state.validationResult.errors.forEachIndexed { index, defaultMsg ->
+                    val resId = ValidationMessageMapper.resolveStringRes(state.validationResult.errorKeys.getOrNull(index))
+                    val localizedMsg = if (resId != null) stringResource(resId) else defaultMsg
                     Text(text = "❌ $localizedMsg", color = Color(0xFFFF3D57), fontSize = 12.sp)
                 }
             }
-            val warningList = state.validationResult.warnings
-            val warnKeyList = state.validationResult.warningKeys
-            warningList.forEachIndexed { index, defaultMsg ->
-                val key = warnKeyList.getOrNull(index)
-                val localizedMsg = if (key != null) {
-                    val resId = context.resources.getIdentifier(key, "string", context.packageName)
-                    if (resId != 0) context.getString(resId) else defaultMsg
-                } else defaultMsg
+            state.validationResult.warnings.forEachIndexed { index, defaultMsg ->
+                val resId = ValidationMessageMapper.resolveStringRes(state.validationResult.warningKeys.getOrNull(index))
+                val localizedMsg = if (resId != null) stringResource(resId) else defaultMsg
                 Text(text = "⚠️ $localizedMsg", color = Color(0xFFFFB300), fontSize = 12.sp)
             }
 
@@ -389,7 +331,6 @@ fun FormatWizardScreen(
 
 @Composable
 private fun FilesystemOptionCard(
-    fs: FilesystemType,
     title: String,
     subtitle: String,
     badge: String,
@@ -407,7 +348,7 @@ private fun FilesystemOptionCard(
                 if (isSelected) Color(0xFF00E5FF) else Color(0xFF2E3D5B),
                 RoundedCornerShape(16.dp)
             )
-            .clickable { onSelect() }
+            .clickable(onClick = onSelect)
             .padding(14.dp)
     ) {
         Row(
@@ -436,12 +377,7 @@ private fun FilesystemOptionCard(
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = title,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = Color.White
-                    )
+                    Text(text = title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color.White)
                     Spacer(modifier = Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
@@ -449,21 +385,11 @@ private fun FilesystemOptionCard(
                             .background(badgeColor.copy(alpha = 0.15f))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        Text(
-                            text = badge,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = badgeColor
-                        )
+                        Text(text = badge, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = badgeColor)
                     }
                 }
                 Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    fontSize = 12.sp,
-                    color = Color(0xFF94A3B8),
-                    lineHeight = 16.sp
-                )
+                Text(text = subtitle, fontSize = 12.sp, color = Color(0xFF94A3B8), lineHeight = 16.sp)
             }
         }
     }
@@ -486,7 +412,7 @@ private fun PartitionTypeCard(
                 if (isSelected) Color(0xFF00E5FF) else Color(0xFF2E3D5B),
                 RoundedCornerShape(14.dp)
             )
-            .clickable { onClick() }
+            .clickable(onClick = onClick)
             .padding(12.dp)
     ) {
         Column {
@@ -497,11 +423,7 @@ private fun PartitionTypeCard(
                 color = if (isSelected) Color(0xFF00E5FF) else Color.White
             )
             Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = description,
-                fontSize = 11.sp,
-                color = Color(0xFF94A3B8)
-            )
+            Text(text = description, fontSize = 11.sp, color = Color(0xFF94A3B8))
         }
     }
 }

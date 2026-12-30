@@ -1,9 +1,8 @@
 #pragma once
 
 #include "NativeBlockIo.hpp"
-#include <vector>
-#include <string>
 #include <cstdint>
+#include <vector>
 
 namespace usbadvance {
 
@@ -20,11 +19,9 @@ public:
         ProgressFn progress_fn
     );
 
-    static void applyUsaFixup(uint8_t* record, uint16_t usa_offset, uint16_t usa_count, uint16_t seq_num);
-
 private:
-    static uint32_t calculateOptimalClusterSize(uint64_t capacity_bytes);
-    static uint64_t generateVolumeSerial();
+    static void applyUsaFixup(uint8_t* record, uint16_t usa_offset, uint16_t usa_count, uint16_t seq_num);
+    static uint32_t calculateOptimalClusterSize(uint64_t capacity_bytes, uint32_t sector_size);
 
     static void buildBootSector(
         const NativeFormatParams& params,

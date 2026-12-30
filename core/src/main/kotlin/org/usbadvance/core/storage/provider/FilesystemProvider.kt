@@ -1,5 +1,7 @@
 package org.usbadvance.core.storage.provider
 
+import java.util.concurrent.ConcurrentHashMap
+
 import org.usbadvance.core.storage.api.IBlockDevice
 import org.usbadvance.core.storage.api.IPartition
 import org.usbadvance.core.storage.model.FilesystemType
@@ -44,7 +46,7 @@ interface FilesystemProvider {
  * Global registry of available filesystem formatters in the application.
  */
 object FilesystemRegistry {
-    private val providers = mutableMapOf<FilesystemType, FilesystemProvider>()
+    private val providers = ConcurrentHashMap<FilesystemType, FilesystemProvider>()
 
     fun register(provider: FilesystemProvider) {
         providers[provider.filesystemType] = provider

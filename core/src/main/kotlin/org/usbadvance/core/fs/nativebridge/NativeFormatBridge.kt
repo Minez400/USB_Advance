@@ -1,5 +1,10 @@
 package org.usbadvance.core.fs.nativebridge
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import org.usbadvance.core.storage.api.IBlockDevice
 import org.usbadvance.core.storage.api.IPartition
 import org.usbadvance.core.storage.model.ErrorCode
@@ -10,24 +15,27 @@ import org.usbadvance.core.storage.model.FormatProgressCallback
 import org.usbadvance.core.storage.model.FormatResult
 import org.usbadvance.core.storage.model.FormatStage
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * JNI Bridge between Kotlin storage orchestration layers and high-performance native C++20 formatting engines.
- * Dispatches sector write callbacks from C++ directly to IBlockDevice via NativeIoCallback.
+ * Dispatches zero-copy direct [ByteBuffer] writes from C++ directly to [IBlockDevice].
  */
 object NativeFormatBridge {
 
+    private const val FS_ID_FAT16 = 0
+    private const val FS_ID_FAT32 = 1
+    private const val FS_ID_EXFAT = 2
+    private const val FS_ID_EXT4 = 3
+    private const val FS_ID_NTFS = 4
+
     init {
-        try {
-            System.loadLibrary("fsnative")
-        } catch (e: UnsatisfiedLinkError) {
-            // In pure JVM unit test environments without Android NDK, native lib may not be present
-            System.err.println("Warning: fsnative library not loaded (running in pure JVM test environment): ${e.message}")
-        }
+        NativeLibraryLoader.ensureLoaded()
     }
 
     private external fun nativeFormat(
-        fsTypeOrdinal: Int,
+        fsTypeId: Int,
         startLba: Long,
         sectorCount: Long,
         sectorSize: Int,
@@ -38,30 +46,42 @@ object NativeFormatBridge {
         callback: NativeIoCallback
     ): Boolean
 
-    /**
-     * Executes native filesystem formatting via the C++20 engine over JNI.
-     */
+    private fun toNativeFsId(fsType: FilesystemType): Int = when (fsType) {
+        FilesystemType.FAT16 -> FS_ID_FAT16
+        FilesystemType.FAT32 -> FS_ID_FAT32
+        FilesystemType.EXFAT -> FS_ID_EXFAT
+        FilesystemType.EXT4 -> FS_ID_EXT4
+        FilesystemType.NTFS -> FS_ID_NTFS
+    }
+
     suspend fun executeFormat(
         fsType: FilesystemType,
         blockDevice: IBlockDevice,
         partition: IPartition,
         options: FormatOptions,
         progressCallback: FormatProgressCallback
-    ): FormatResult {
+    ): FormatResult = withContext(Dispatchers.IO) {
         val startTime = System.currentTimeMillis()
-        var totalBytesWritten = 0L
+        val totalBytesWritten = AtomicLong(0L)
+        val cancellationRef = AtomicReference<CancellationException?>(null)
+        val parentContext = currentCoroutineContext()
 
         val callback = object : NativeIoCallback {
-            override fun onWriteSectors(lba: Long, count: Int, data: ByteArray): Boolean {
+            override fun onWriteSectors(lba: Long, count: Int, data: ByteBuffer): Boolean {
+                if (!parentContext.isActive) {
+                    cancellationRef.compareAndSet(null, CancellationException("Format operation cancelled"))
+                    return false
+                }
                 return try {
-                    val buffer = ByteBuffer.wrap(data)
-
-                    // Dispatch to IBlockDevice coroutine
+                    val bytes = data.remaining().toLong()
                     kotlinx.coroutines.runBlocking {
-                        blockDevice.writeSectors(lba, count, buffer)
+                        blockDevice.writeSectors(lba, count, data)
                     }
-                    totalBytesWritten += data.size
+                    totalBytesWritten.addAndGet(bytes)
                     true
+                } catch (e: CancellationException) {
+                    cancellationRef.compareAndSet(null, e)
+                    false
                 } catch (e: Exception) {
                     System.err.println("JNI block write error at LBA $lba: ${e.message}")
                     false
@@ -69,15 +89,16 @@ object NativeFormatBridge {
             }
 
             override fun onProgress(percentage: Float, description: String) {
+                val written = totalBytesWritten.get()
                 val elapsedSec = (System.currentTimeMillis() - startTime) / 1000.0
-                val speed = if (elapsedSec > 0) (totalBytesWritten / elapsedSec).toLong() else 0L
+                val speed = if (elapsedSec > 0) (written / elapsedSec).toLong() else 0L
 
                 progressCallback.onProgress(
                     FormatProgress(
                         stage = FormatStage.INITIALIZING_METADATA,
                         stageDescription = description,
                         percentage = percentage,
-                        bytesProcessed = totalBytesWritten,
+                        bytesProcessed = written,
                         currentSpeedBytesPerSec = speed
                     )
                 )
@@ -94,7 +115,7 @@ object NativeFormatBridge {
 
         val success = try {
             nativeFormat(
-                fsTypeOrdinal = fsType.ordinal,
+                fsTypeId = toNativeFsId(fsType),
                 startLba = partition.startLba,
                 sectorCount = partition.sectorCount,
                 sectorSize = blockDevice.sectorSize,
@@ -105,21 +126,22 @@ object NativeFormatBridge {
                 callback = callback
             )
         } catch (e: UnsatisfiedLinkError) {
-            return FormatResult.Failure(
+            return@withContext FormatResult.Failure(
                 errorCode = ErrorCode.INTERNAL_NATIVE_ERROR,
                 errorMessage = "Native library fsnative not available: ${e.message}",
                 cause = e
             )
         }
 
+        cancellationRef.get()?.let { throw it }
+
         if (!success) {
-            return FormatResult.Failure(
+            return@withContext FormatResult.Failure(
                 errorCode = ErrorCode.IO_ERROR,
                 errorMessage = "Failure during writing of filesystem metadata structures."
             )
         }
 
-        // Flush physical hardware caches
         progressCallback.onProgress(
             FormatProgress(
                 stage = FormatStage.SYNCHRONIZING_CACHE,
@@ -127,14 +149,25 @@ object NativeFormatBridge {
                 percentage = 99.0f
             )
         )
-        blockDevice.sync()
+        try {
+            blockDevice.sync()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return@withContext FormatResult.Failure(
+                errorCode = ErrorCode.IO_ERROR,
+                errorMessage = "Failure flushing device cache after format: ${e.message}",
+                cause = e
+            )
+        }
 
+        val totalWritten = totalBytesWritten.get()
         val totalTimeMs = System.currentTimeMillis() - startTime
-        val avgSpeed = if (totalTimeMs > 0) (totalBytesWritten * 1000L) / totalTimeMs else 0L
+        val avgSpeed = if (totalTimeMs > 0) (totalWritten * 1000L) / totalTimeMs else 0L
 
-        return FormatResult.Success(
+        FormatResult.Success(
             totalTimeMs = totalTimeMs,
-            bytesWritten = totalBytesWritten,
+            bytesWritten = totalWritten,
             averageSpeedBytesPerSec = avgSpeed,
             filesystem = fsType,
             partitionTable = partition.partitionTableType,
@@ -144,6 +177,6 @@ object NativeFormatBridge {
 }
 
 interface NativeIoCallback {
-    fun onWriteSectors(lba: Long, count: Int, data: ByteArray): Boolean
+    fun onWriteSectors(lba: Long, count: Int, data: ByteBuffer): Boolean
     fun onProgress(percentage: Float, description: String)
 }

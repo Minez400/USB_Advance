@@ -12,14 +12,18 @@ if defined JAVA_HOME (
     if exist "%JAVA_HOME%\bin\java.exe" goto :java_found
 )
 
-if exist "C:\Program Files\Microsoft\jdk-21.0.12.101-hotspot\bin\java.exe" (
-    set "JAVA_HOME=C:\Program Files\Microsoft\jdk-21.0.12.101-hotspot"
-    goto :java_found
+for /d %%D in ("C:\Program Files\Microsoft\jdk-21*") do (
+    if exist "%%D\bin\java.exe" (
+        set "JAVA_HOME=%%D"
+        goto :java_found
+    )
 )
 
-if exist "C:\Users\Minez400\.jdks\jbr-21.0.11\bin\java.exe" (
-    set "JAVA_HOME=C:\Users\Minez400\.jdks\jbr-21.0.11"
-    goto :java_found
+for /d %%D in ("C:\Program Files\Eclipse Adoptium\jdk-21*" "C:\Program Files\Java\jdk-21*") do (
+    if exist "%%D\bin\java.exe" (
+        set "JAVA_HOME=%%D"
+        goto :java_found
+    )
 )
 
 if exist "C:\Program Files\Android\Android Studio\jbr\bin\java.exe" (
@@ -65,8 +69,14 @@ echo.
 echo [*] Copying and organizing APK packages...
 echo.
 
-:: 4. Copy and rename APKs
+:: 4. Copy and rename APKs (read versionName dynamically from app/build.gradle.kts)
 set "VERSION=v1.1.0"
+for /f "tokens=2 delims==" %%V in ('findstr /r /c:"versionName = " app\build.gradle.kts') do (
+    set "RAW_VER=%%~V"
+    set "RAW_VER=!RAW_VER: =!"
+    set "RAW_VER=!RAW_VER:"=!"
+    set "VERSION=v!RAW_VER!"
+)
 
 if exist "%SRC_DIR%\app-arm64-v8a-release.apk" (
     copy /y "%SRC_DIR%\app-arm64-v8a-release.apk" "%OUT_DIR%\USB_Advance_%VERSION%_arm64-v8a_64bit.apk" >nul
